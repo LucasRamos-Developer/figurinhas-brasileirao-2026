@@ -1536,23 +1536,28 @@
 
   // A lista colada é a MINHA (gerada por "Compartilhar minha lista"): tudo o
   // que não está em FALTAM eu tenho, e REPETIDAS traz as sobras.
+  // Completa a coleção com a lista colada (a sua, gerada em "Compartilhar
+  // minha lista"), sem apagar nada: cada figurinha fica com a MAIOR contagem
+  // entre o aparelho e a lista — mesma regra do "Importar dados".
   function restoreFromShare() {
     if (!parsedShare || parsedShare.missing.length === 0) return;
-    if (!window.confirm('Isso substitui a sua coleção atual pela da lista colada (as listas de separadas são mantidas). Dá pra desfazer logo em seguida. Continuar?')) return;
     const missing = new Set(parsedShare.missing.filter((t) => t.exists).map((t) => t.key));
     const extra = {};
     parsedShare.dupes.forEach((t) => { if (t.exists) extra[t.key] = t.qty; });
-    withUndo('Coleção restaurada a partir da lista.', () => {
-      const items = {};
-      Object.keys(ALL_STICKERS).forEach((key) => {
-        if (!missing.has(key)) items[key] = 1 + (extra[key] || 0);
-      });
-      state.items = items;
-      Object.keys(ALL_STICKERS).forEach(reconcileAllocations);
-      save();
-      renderAll();
+    const items = {};
+    Object.keys(ALL_STICKERS).forEach((key) => {
+      if (!missing.has(key)) items[key] = 1 + (extra[key] || 0);
     });
+    const snap = takeSnapshot();
+    const message = importSummary(mergeImportedState({ items, tradeLists: {} }));
     closeImport();
+    if (!message) {
+      showToast('Nada novo: tudo da lista já estava marcado aqui.');
+      return;
+    }
+    save();
+    renderAll();
+    showUndoToast(message, snap);
   }
 
   // ---------- Export / copiar ----------
@@ -1718,6 +1723,61 @@
     download();
   }
 
+  // Importar NÃO substitui: compara com o que já está no aparelho e só
+  // completa. Pra cada figurinha fica a MAIOR contagem entre os dois (assim
+  // importar o mesmo backup duas vezes não duplica nada, e o que você marcou
+  // depois do backup não se perde). Listas de separadas com o mesmo nome são
+  // juntadas do mesmo jeito; as que não existem aqui são criadas.
+  function mergeImportedState(incoming) {
+    const stats = { added: 0, increased: 0, lists: 0, listItems: 0 };
+    Object.keys(incoming.items).forEach((key) => {
+      const theirs = incoming.items[key];
+      const mine = getCount(key);
+      if (theirs <= mine) return;
+      if (mine === 0) stats.added++;
+      else stats.increased++;
+      state.items[key] = theirs;
+    });
+
+    const before = JSON.parse(JSON.stringify(state.tradeLists));
+    const touched = new Set();
+    Object.values(incoming.tradeLists).forEach((theirList) => {
+      let list = findListByName(theirList.name);
+      if (!list) {
+        const id = state.tradeLists[theirList.id] ? generateId() : theirList.id;
+        list = { id, name: theirList.name.trim() || 'Lista importada', createdAt: theirList.createdAt || Date.now(), items: {} };
+        state.tradeLists[id] = list;
+        stats.lists++;
+      }
+      Object.values(theirList.items).forEach((it) => {
+        const cur = list.items[it.key];
+        if (cur && cur.qty >= it.qty) return;
+        list.items[it.key] = { key: it.key, label: it.label, qty: it.qty };
+        touched.add(it.key);
+      });
+    });
+    // Separada nunca passa do nº de repetidas que existe de verdade.
+    touched.forEach((key) => reconcileAllocations(key));
+    // Conta só o que mudou de fato depois desse corte (reimportar o mesmo
+    // arquivo não deve dizer que atualizou nada).
+    Object.values(state.tradeLists).forEach((list) => {
+      Object.keys(list.items).forEach((key) => {
+        const old = before[list.id] && before[list.id].items[key] ? before[list.id].items[key].qty : 0;
+        if (list.items[key].qty > old) stats.listItems++;
+      });
+    });
+    return stats;
+  }
+
+  function importSummary(stats) {
+    const parts = [];
+    if (stats.added) parts.push(`${stats.added} nova${stats.added === 1 ? '' : 's'}`);
+    if (stats.increased) parts.push(`${stats.increased} com mais repetidas`);
+    if (stats.lists) parts.push(`${stats.lists} lista${stats.lists === 1 ? '' : 's'} nova${stats.lists === 1 ? '' : 's'}`);
+    else if (stats.listItems) parts.push('listas atualizadas');
+    return parts.length ? 'Importado: ' + parts.join(', ') + '.' : '';
+  }
+
   function importDataFromFile(file) {
     const reader = new FileReader();
     reader.onload = () => {
@@ -1730,14 +1790,16 @@
         showToast('Arquivo inválido, não foi possível importar.');
         return;
       }
-      if (!window.confirm('Importar vai substituir os dados salvos neste navegador. Continuar?')) return;
-      state.items = incoming.items;
-      state.tradeLists = incoming.tradeLists;
-      activeListId = null;
-      setSeparationMode(false);
+      const snap = takeSnapshot();
+      const message = importSummary(mergeImportedState(incoming));
+      if (!message) {
+        showToast('Nada novo: tudo do arquivo já estava marcado aqui.');
+        return;
+      }
       save();
       renderAll();
-      showToast('Dados importados!');
+      renderSeparationBanner();
+      showUndoToast(message, snap);
     };
     reader.readAsText(file);
   }
@@ -2399,10 +2461,12 @@
 
   // Ações grandes (entregar lista, importar, restaurar) ganham "Desfazer" por
   // alguns segundos: guarda uma foto do estado e devolve se o usuário pedir.
-  function withUndo(message, mutate) {
-    const snap = JSON.stringify({ items: state.items, tradeLists: state.tradeLists });
-    mutate();
-    showToast(typeof message === 'function' ? message() : message, {
+  function takeSnapshot() {
+    return JSON.stringify({ items: state.items, tradeLists: state.tradeLists });
+  }
+
+  function showUndoToast(message, snap) {
+    showToast(message, {
       actionLabel: 'Desfazer',
       onAction: () => {
         const clean = sanitizeState(JSON.parse(snap));
@@ -2416,6 +2480,12 @@
         showToast('Desfeito.');
       },
     });
+  }
+
+  function withUndo(message, mutate) {
+    const snap = takeSnapshot();
+    mutate();
+    showUndoToast(typeof message === 'function' ? message() : message, snap);
   }
 
   // ---------- Acessibilidade dos diálogos + onboarding ----------

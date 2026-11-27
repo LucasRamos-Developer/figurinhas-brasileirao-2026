@@ -15,10 +15,10 @@ Funciona no celular (mobile first) e no computador, **offline** e **sem cadastro
 - **Escudos** dos 40 clubes das Séries A e B.
 - **Accordion por time:** recolha o time que já revisou numa troca (o estado fica salvo no aparelho).
 - **Compartilhar minha lista** pelo WhatsApp (repetidas + faltantes) e **colar** a lista de outra pessoa para ver o que você tem para oferecer e o que ela tem para você.
-- **Restaurar a coleção** colando de volta uma lista gerada pelo próprio app.
+- **Atualizar a coleção** colando de volta uma lista gerada pelo próprio app.
 - **Modo separando** e **listas por amigo:** separe as repetidas de cada troca e marque como entregues.
-- **Desfazer** em ações grandes (entregar, importar, restaurar).
-- **Backup** em JSON (exportar/importar) e tema claro/escuro (segue o sistema).
+- **Desfazer** em ações grandes (entregar, importar, atualizar).
+- **Backup** em JSON (exportar/importar) e tema claro/escuro (segue o sistema). Importar **não apaga nada**: compara com o aparelho e completa o que falta (cada figurinha fica com a maior contagem entre os dois), então dá pra juntar o que foi marcado no celular e no computador.
 
 ## Como funciona a lista compartilhada
 
