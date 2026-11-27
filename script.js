@@ -39,6 +39,7 @@
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
     minus: '<path d="M5 12h14"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    camera: '<path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/>',
     moon: '<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>',
   };
 
@@ -1671,26 +1672,50 @@
       exportedAt: new Date().toISOString(),
       state: { items: state.items, tradeLists: state.tradeLists },
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const fileName = `figurinhas-brasileirao-2026-${new Date().toISOString().slice(0, 10)}.json`;
+    const json = JSON.stringify(payload, null, 2);
+    const baseName = `figurinhas-brasileirao-2026-${new Date().toISOString().slice(0, 10)}`;
+
+    // Download normal. O revoke fica pra depois: no celular o download começa
+    // de forma assíncrona e revogar logo após o click() cancelava tudo em
+    // silêncio ("não acontece nada").
+    function download() {
+      try {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = baseName + '.json';
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        showToast('Dados exportados!');
+      } catch (e) {
+        console.warn('Download do backup falhou, copiando o texto.', e);
+        copyText(json, 'Backup copiado — cole num lugar seguro (ex: WhatsApp pra você mesmo).');
+      }
+    }
+
     // No celular, a folha de compartilhar deixa mandar o backup pro WhatsApp,
-    // Drive etc.; no computador segue o download normal.
-    if (window.matchMedia('(pointer: coarse)').matches && window.File && navigator.canShare) {
-      const file = new File([blob], fileName, { type: 'application/json' });
-      if (navigator.canShare({ files: [file] })) {
-        navigator.share({ files: [file], title: 'Backup Figurinhas Brasileirão 2026' }).catch(() => {});
+    // Drive etc. O Chrome do Android não aceita compartilhar .json, então
+    // tenta o mesmo conteúdo como .txt (o "Importar dados" lê os dois).
+    if (window.matchMedia('(pointer: coarse)').matches && window.File && navigator.canShare && navigator.share) {
+      const candidates = [
+        new File([json], baseName + '.json', { type: 'application/json' }),
+        new File([json], baseName + '.txt', { type: 'text/plain' }),
+      ];
+      const file = candidates.find((f) => {
+        try { return navigator.canShare({ files: [f] }); } catch (e) { return false; }
+      });
+      if (file) {
+        navigator.share({ files: [file], title: 'Backup Figurinhas Brasileirão 2026' }).catch((e) => {
+          if (!e || e.name !== 'AbortError') download();
+        });
         return;
       }
     }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    showToast('Dados exportados!');
+    download();
   }
 
   function importDataFromFile(file) {
@@ -1716,6 +1741,487 @@
     };
     reader.readAsText(file);
   }
+
+  // ---------- Scanner (câmera + OCR do número no verso) ----------
+  //
+  // O verso de toda figurinha numerada tem o número grande num quadro branco.
+  // A câmera mostra uma moldura; só o recorte dela vai pro OCR (Tesseract.js,
+  // baixado do CDN só quando o scanner abre pela primeira vez). Cada leitura
+  // válida precisa se repetir SCAN_STABLE_READS vezes seguidas pra contar, e
+  // a mesma figurinha parada na frente não conta de novo: o número só volta a
+  // valer depois de SCAN_REARM_MS sem ser lido (a figurinha saiu da frente)
+  // ou quando outro número é contado.
+
+  const OCR_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+  const SCAN_INTERVAL_MS = 250;
+  const SCAN_MIN_CONF = 75;
+  const SCAN_STABLE_READS = 2;
+  const SCAN_REARM_MS = 2000;
+  const SCAN_CROP_HEIGHT = 160;
+  const SCAN_DIGIT_HEIGHT = 64;
+  const SCAN_HISTORY_MAX = 30;
+
+  let ocrWorkerPromise = null;
+  const scan = {
+    active: false,
+    stream: null,
+    timer: null,
+    candidate: null,
+    candidateHits: 0,
+    lastCounted: null,
+    lastSeenAt: 0,
+    history: [],
+    newCount: 0,
+    dupeCount: 0,
+    torchOn: false,
+    canvas: null,
+    workCanvas: null,
+    audio: null,
+    resultTimer: null,
+  };
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = src;
+      el.async = true;
+      el.crossOrigin = 'anonymous';
+      el.onload = resolve;
+      el.onerror = () => { el.remove(); reject(new Error('Falha ao baixar ' + src)); };
+      document.head.appendChild(el);
+    });
+  }
+
+  function loadOcr() {
+    if (!ocrWorkerPromise) {
+      ocrWorkerPromise = (window.Tesseract ? Promise.resolve() : loadScript(OCR_SRC))
+        .then(() => window.Tesseract.createWorker('eng', 1))
+        .then((worker) => worker.setParameters({
+          tessedit_char_whitelist: '0123456789',
+          tessedit_pageseg_mode: '7', // uma linha só
+          user_defined_dpi: '300',
+        }).then(() => worker))
+        .catch((e) => {
+          ocrWorkerPromise = null; // deixa tentar de novo na próxima abertura
+          throw e;
+        });
+    }
+    return ocrWorkerPromise;
+  }
+
+  function setScanStatus(msg) {
+    const el = document.getElementById('scanStatus');
+    el.textContent = msg;
+    el.classList.toggle('hidden', !msg);
+  }
+
+  function stopCamera() {
+    clearTimeout(scan.timer);
+    scan.timer = null;
+    if (scan.stream) scan.stream.getTracks().forEach((t) => t.stop());
+    scan.stream = null;
+    scan.torchOn = false;
+    const video = document.getElementById('scanVideo');
+    video.srcObject = null;
+    const torchBtn = document.getElementById('scanTorchBtn');
+    torchBtn.classList.add('hidden');
+    torchBtn.setAttribute('aria-pressed', 'false');
+  }
+
+  async function startCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setScanStatus('Câmera indisponível neste navegador. Digite o número no campo abaixo.');
+      return;
+    }
+    setScanStatus('Abrindo câmera…');
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+    } catch (e) {
+      if (!scan.active) return;
+      const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      setScanStatus(denied
+        ? 'Sem permissão pra câmera. Libere nas configurações do navegador ou digite o número abaixo.'
+        : 'Não consegui abrir a câmera. Digite o número no campo abaixo.');
+      return;
+    }
+    if (!scan.active || document.hidden) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    stopCamera();
+    scan.stream = stream;
+    const video = document.getElementById('scanVideo');
+    video.srcObject = stream;
+    video.play().catch(() => { /* autoplay já cuida */ });
+    setupTorch(stream);
+
+    setScanStatus('Carregando leitor… (só a primeira vez demora)');
+    try {
+      await loadOcr();
+    } catch (e) {
+      console.warn('Falha ao carregar o OCR.', e);
+      if (scan.active) setScanStatus('Não consegui baixar o leitor (sem internet?). Digite o número abaixo.');
+      return;
+    }
+    if (!scan.active || scan.stream !== stream) return;
+    setScanStatus('Procurando número…');
+    scheduleScan();
+  }
+
+  function setupTorch(stream) {
+    const track = stream.getVideoTracks()[0];
+    const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+    document.getElementById('scanTorchBtn').classList.toggle('hidden', !caps.torch);
+  }
+
+  function toggleTorch() {
+    const track = scan.stream && scan.stream.getVideoTracks()[0];
+    if (!track) return;
+    const next = !scan.torchOn;
+    track.applyConstraints({ advanced: [{ torch: next }] }).then(() => {
+      scan.torchOn = next;
+      document.getElementById('scanTorchBtn').setAttribute('aria-pressed', String(next));
+    }).catch(() => showToast('Não deu pra ligar a lanterna.'));
+  }
+
+  function openScanner() {
+    rememberFocus();
+    scan.active = true;
+    scan.candidate = null;
+    scan.candidateHits = 0;
+    scan.lastCounted = null;
+    scan.history = [];
+    scan.newCount = 0;
+    scan.dupeCount = 0;
+    document.getElementById('scanResult').classList.add('hidden');
+    document.getElementById('scanOverlay').classList.remove('hidden');
+    document.body.classList.add('scan-open');
+    renderScanSession();
+    // O áudio precisa nascer num gesto do usuário (iOS), então cria aqui.
+    if (!scan.audio && (window.AudioContext || window.webkitAudioContext)) {
+      try { scan.audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { /* sem bip */ }
+    }
+    if (scan.audio && scan.audio.state === 'suspended') scan.audio.resume().catch(() => {});
+    syncHistory();
+    document.getElementById('closeScanBtn').focus();
+    startCamera();
+  }
+
+  function closeScanner() {
+    scan.active = false;
+    stopCamera();
+    clearTimeout(scan.resultTimer);
+    document.getElementById('scanOverlay').classList.add('hidden');
+    document.body.classList.remove('scan-open');
+    syncHistory();
+    renderAll();
+  }
+
+  function scheduleScan() {
+    clearTimeout(scan.timer);
+    scan.timer = setTimeout(scanTick, SCAN_INTERVAL_MS);
+  }
+
+  async function scanTick() {
+    scan.timer = null;
+    if (!scan.active || !scan.stream) return;
+    const video = document.getElementById('scanVideo');
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      try {
+        const worker = await loadOcr();
+        const canvas = grabGuideRegion(video);
+        if (!canvas) handleRead(null);
+        else {
+          const { data } = await worker.recognize(canvas);
+          if (scan.active) handleRead(parseRead(data));
+        }
+      } catch (e) {
+        console.warn('Falha numa leitura do scanner.', e);
+      }
+    }
+    if (scan.active && scan.stream) scheduleScan();
+  }
+
+  // Recorta do vídeo exatamente o que aparece dentro da moldura (o vídeo usa
+  // object-fit: cover, então desconta o corte/escala) e entrega ao OCR só o
+  // número: preto-e-branco, sem o que encosta na borda do recorte (a borda
+  // do quadro branco e o fundo cinza do verso), recortado justo e redimensionado
+  // pra uma altura fixa. Testado com fotos reais do verso: lê de ~75% a 110%
+  // do tamanho da moldura. Devolve null quando não há nada parecido com texto.
+  function grabGuideRegion(video) {
+    const vr = video.getBoundingClientRect();
+    const gr = document.querySelector('#scanOverlay .scan-guide').getBoundingClientRect();
+    const iw = video.videoWidth;
+    const ih = video.videoHeight;
+    if (!vr.width || !vr.height || !gr.width) return null;
+    const scale = Math.max(vr.width / iw, vr.height / ih);
+    const offX = (vr.width - iw * scale) / 2;
+    const offY = (vr.height - ih * scale) / 2;
+    const inset = 0.04;
+    let sx = (gr.left - vr.left - offX) / scale + (gr.width / scale) * inset;
+    let sy = (gr.top - vr.top - offY) / scale + (gr.height / scale) * inset;
+    let sw = (gr.width / scale) * (1 - 2 * inset);
+    let sh = (gr.height / scale) * (1 - 2 * inset);
+    sx = Math.max(0, sx);
+    sy = Math.max(0, sy);
+    sw = Math.min(sw, iw - sx);
+    sh = Math.min(sh, ih - sy);
+    if (sw < 8 || sh < 8) return null;
+
+    if (!scan.canvas) {
+      scan.canvas = document.createElement('canvas');
+      scan.workCanvas = document.createElement('canvas');
+    }
+    const work = scan.workCanvas;
+    work.height = SCAN_CROP_HEIGHT;
+    work.width = Math.round(sw * (SCAN_CROP_HEIGHT / sh));
+    const wctx = work.getContext('2d', { willReadFrequently: true });
+    wctx.imageSmoothingQuality = 'high';
+    wctx.drawImage(video, sx, sy, sw, sh, 0, 0, work.width, work.height);
+    return isolateDigits(wctx, work.width, work.height, scan.canvas);
+  }
+
+  function isolateDigits(ctx, W, H, out) {
+    const img = ctx.getImageData(0, 0, W, H);
+    const px = img.data;
+    const n = W * H;
+    const ink = new Uint8Array(n);
+    const gray = new Uint8Array(n);
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < n; i++) {
+      const g = (px[i * 4] * 299 + px[i * 4 + 1] * 587 + px[i * 4 + 2] * 114) / 1000 | 0;
+      gray[i] = g;
+      hist[g]++;
+    }
+    // Limiar de Otsu. O número é sempre escuro sobre o quadro branco, então
+    // não inverte (inverter fazia o quadro inteiro virar "tinta").
+    let sum = 0;
+    for (let t = 0; t < 256; t++) sum += t * hist[t];
+    let sumB = 0;
+    let wB = 0;
+    let best = 0;
+    let threshold = 127;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (wB === 0) continue;
+      const wF = n - wB;
+      if (wF === 0) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB;
+      const mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) {
+        best = between;
+        threshold = t;
+      }
+    }
+    for (let i = 0; i < n; i++) ink[i] = gray[i] <= threshold ? 1 : 0;
+
+    // Apaga toda mancha que encosta na borda do recorte.
+    const stack = [];
+    for (let x = 0; x < W; x++) stack.push(x, (H - 1) * W + x);
+    for (let y = 0; y < H; y++) stack.push(y * W, y * W + W - 1);
+    while (stack.length) {
+      const p = stack.pop();
+      if (!ink[p]) continue;
+      ink[p] = 0;
+      const x = p % W;
+      if (x > 0) stack.push(p - 1);
+      if (x < W - 1) stack.push(p + 1);
+      if (p >= W) stack.push(p - W);
+      if (p < n - W) stack.push(p + W);
+    }
+
+    let x0 = W;
+    let y0 = H;
+    let x1 = -1;
+    let y1 = -1;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (!ink[y * W + x]) continue;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+    const bw = x1 - x0 + 1;
+    const bh = y1 - y0 + 1;
+    if (x1 < 0 || bh < 12) return null;
+
+    // Pinta a tinta isolada de volta no próprio canvas de trabalho e copia o
+    // retângulo do número, na altura fixa, com margem branca.
+    for (let i = 0; i < n; i++) {
+      const v = ink[i] ? 0 : 255;
+      px[i * 4] = v;
+      px[i * 4 + 1] = v;
+      px[i * 4 + 2] = v;
+      px[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const k = SCAN_DIGIT_HEIGHT / bh;
+    const pad = Math.round(SCAN_DIGIT_HEIGHT / 2);
+    const outW = Math.max(1, Math.round(bw * k));
+    out.width = outW + pad * 2;
+    out.height = SCAN_DIGIT_HEIGHT + pad * 2;
+    const octx = out.getContext('2d');
+    octx.fillStyle = '#fff';
+    octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(ctx.canvas, x0, y0, bw, bh, pad, pad, outW, SCAN_DIGIT_HEIGHT);
+    return out;
+  }
+
+  // Leitura válida = só 1 a 3 dígitos, confiança boa e número que existe no
+  // álbum. Devolve a chave da figurinha ou null.
+  function parseRead(data) {
+    const text = (data && data.text ? data.text : '').replace(/\s+/g, '');
+    if (!/^\d{1,3}$/.test(text)) return null;
+    if (!(data.confidence >= SCAN_MIN_CONF)) return null;
+    const key = String(parseInt(text, 10));
+    return ALL_STICKERS[key] ? key : null;
+  }
+
+  function handleRead(key) {
+    const now = Date.now();
+    if (!key) {
+      scan.candidate = null;
+      scan.candidateHits = 0;
+      if (scan.lastCounted && now - scan.lastSeenAt > SCAN_REARM_MS) {
+        scan.lastCounted = null;
+        setScanStatus('Procurando número…');
+      }
+      return;
+    }
+    if (key === scan.lastCounted) {
+      scan.lastSeenAt = now;
+      scan.candidate = null;
+      scan.candidateHits = 0;
+      setScanStatus(`Já contei a ${ALL_STICKERS[key].label}. Tire da frente pra contar outra igual.`);
+      return;
+    }
+    if (key === scan.candidate) scan.candidateHits++;
+    else {
+      scan.candidate = key;
+      scan.candidateHits = 1;
+    }
+    if (scan.candidateHits < SCAN_STABLE_READS) {
+      setScanStatus(`Lendo ${ALL_STICKERS[key].label}…`);
+      return;
+    }
+    scan.candidate = null;
+    scan.candidateHits = 0;
+    scan.lastCounted = key;
+    scan.lastSeenAt = now;
+    registerScanHit(key);
+  }
+
+  function registerScanHit(key) {
+    const before = getCount(key);
+    addOne(key);
+    const isNew = before === 0;
+    if (isNew) scan.newCount++;
+    else scan.dupeCount++;
+    scan.history.unshift({ key, isNew });
+    if (scan.history.length > SCAN_HISTORY_MAX) scan.history.length = SCAN_HISTORY_MAX;
+    showScanResult(key, isNew, before + 1);
+    scanFeedback(isNew);
+    renderScanSession();
+  }
+
+  function showScanResult(key, isNew, total) {
+    const meta = ALL_STICKERS[key];
+    const el = document.getElementById('scanResult');
+    el.textContent = '';
+    el.className = 'scan-result ' + (isNew ? 'is-new' : 'is-dupe');
+    const tag = document.createElement('div');
+    tag.className = 'scan-result-tag';
+    tag.textContent = isNew ? 'NOVA!' : 'REPETIDA';
+    const line = document.createElement('div');
+    line.className = 'scan-result-line';
+    line.textContent = `${meta.label}${meta.isShield ? ' (escudo)' : ''} · ${meta.teamName}`;
+    const sub = document.createElement('div');
+    sub.className = 'scan-result-sub';
+    sub.textContent = isNew ? 'Vai pro álbum' : `Agora você tem ${total} (${total - 1} pra troca)`;
+    el.append(tag, line, sub);
+    void el.offsetWidth; // reinicia a animação mesmo se o banner já estava visível
+    el.classList.add('pop');
+    clearTimeout(scan.resultTimer);
+    scan.resultTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    setScanStatus('Próxima!');
+  }
+
+  function scanFeedback(isNew) {
+    if (navigator.vibrate) navigator.vibrate(isNew ? [60] : [40, 70, 40]);
+    const ac = scan.audio;
+    if (!ac) return;
+    const tones = isNew ? [[880, 0], [1320, 0.11]] : [[392, 0], [392, 0.16]];
+    tones.forEach(([freq, at]) => {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const t0 = ac.currentTime + at;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.25, t0 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.1);
+      osc.connect(gain).connect(ac.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.12);
+    });
+  }
+
+  function renderScanSession() {
+    const tally = document.getElementById('scanTally');
+    const total = scan.newCount + scan.dupeCount;
+    tally.textContent = total === 0
+      ? 'Aponte a câmera para o verso da figurinha.'
+      : `${scan.newCount} nova${scan.newCount === 1 ? '' : 's'} · ${scan.dupeCount} repetida${scan.dupeCount === 1 ? '' : 's'}`;
+    document.getElementById('scanUndoBtn').disabled = scan.history.length === 0;
+    const hist = document.getElementById('scanHistory');
+    hist.textContent = '';
+    scan.history.forEach((h) => {
+      const chip = document.createElement('span');
+      chip.className = 'scan-chip ' + (h.isNew ? 'is-new' : 'is-dupe');
+      chip.textContent = `${ALL_STICKERS[h.key] ? ALL_STICKERS[h.key].label : h.key} ${h.isNew ? 'nova' : 'rep.'}`;
+      hist.appendChild(chip);
+    });
+  }
+
+  function undoLastScan() {
+    const last = scan.history.shift();
+    if (!last) return;
+    removeOne(last.key);
+    if (last.isNew) scan.newCount--;
+    else scan.dupeCount--;
+    // `lastCounted` continua o mesmo: se foi leitura errada com a figurinha
+    // ainda na frente, ela não deve contar de novo sozinha.
+    document.getElementById('scanResult').classList.add('hidden');
+    renderScanSession();
+    showToast(`Desfeito: ${ALL_STICKERS[last.key] ? ALL_STICKERS[last.key].label : last.key}`);
+  }
+
+  function submitManualScan(ev) {
+    ev.preventDefault();
+    const input = document.getElementById('scanManualInput');
+    const tokens = parseTokens(input.value, false).filter((t) => t.exists);
+    if (tokens.length === 0) {
+      showToast('Não achei essa figurinha no álbum.');
+      return;
+    }
+    tokens.forEach((t) => registerScanHit(t.key));
+    input.value = '';
+  }
+
+  // Câmera desligada quando o app vai pro fundo; volta ao reabrir.
+  document.addEventListener('visibilitychange', () => {
+    if (!scan.active) return;
+    if (document.hidden) stopCamera();
+    else if (!scan.stream) startCamera();
+  });
 
   // ---------- Tema claro/escuro ----------
 
@@ -1779,7 +2285,7 @@
   }
 
   function anyLayerOpen() {
-    return ['listPickerOverlay', 'drawerOverlay', 'importOverlay', 'myListsOverlay'].some(isOpen);
+    return ['listPickerOverlay', 'drawerOverlay', 'importOverlay', 'myListsOverlay', 'scanOverlay'].some(isOpen);
   }
 
   // Fecha só a camada de cima (o seletor de lista pode estar sobre as outras).
@@ -1788,6 +2294,7 @@
     else if (isOpen('drawerOverlay')) closeDrawer();
     else if (isOpen('importOverlay')) closeImport();
     else if (isOpen('myListsOverlay')) closeMyLists();
+    else if (isOpen('scanOverlay')) closeScanner();
   }
 
   // Enquanto houver drawer/modal aberto existe UMA entrada extra no histórico,
@@ -1835,6 +2342,7 @@
     if (isOpen('drawerOverlay')) return document.querySelector('#drawerOverlay .drawer');
     if (isOpen('importOverlay')) return document.querySelector('#importOverlay .modal');
     if (isOpen('myListsOverlay')) return document.querySelector('#myListsOverlay .modal');
+    if (isOpen('scanOverlay')) return document.querySelector('#scanOverlay .scan-panel');
     return null;
   }
 
@@ -1995,6 +2503,13 @@
     });
 
     document.getElementById('themeToggleBtn').addEventListener('click', toggleTheme);
+
+    document.getElementById('scanOpenBtn').addEventListener('click', openScanner);
+    document.getElementById('scanDrawerBtn').addEventListener('click', openScanner);
+    document.getElementById('closeScanBtn').addEventListener('click', closeScanner);
+    document.getElementById('scanTorchBtn').addEventListener('click', toggleTorch);
+    document.getElementById('scanUndoBtn').addEventListener('click', undoLastScan);
+    document.getElementById('scanManualForm').addEventListener('submit', submitManualScan);
 
     document.getElementById('exportJsonBtn').addEventListener('click', exportData);
     document.getElementById('importJsonBtn').addEventListener('click', () => document.getElementById('importJsonFile').click());

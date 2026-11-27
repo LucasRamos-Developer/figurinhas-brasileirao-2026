@@ -9,6 +9,7 @@ Funciona no celular (mobile first) e no computador, **offline** e **sem cadastro
 ## O que dá para fazer
 
 - **Marcar figurinhas:** toque = *tenho*, toque de novo = *repetida*, **segure** = tirar uma. No computador: clique, e Shift+clique ou botão direito para tirar.
+- **Escanear pela câmera:** aponte a câmera para o verso da figurinha (o número no quadro branco) e o app soma sozinho, avisando **NOVA** ou **REPETIDA** com som e vibração. Tem *Desfazer* e um campo para digitar o número (escudos, CB, Mascotes e Cards vão por ele).
 - **Progresso** do álbum (512 figurinhas) e dos cards (98) sempre visível no topo.
 - **Busca** por time, código ou número (ex.: `233`, `E5`) e filtros **Faltam / Repetidas / Separadas**.
 - **Escudos** dos 40 clubes das Séries A e B.
