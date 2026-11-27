@@ -9,11 +9,13 @@ Funciona no celular (mobile first) e no computador, **offline** e **sem cadastro
 ## O que dá para fazer
 
 - **Marcar figurinhas:** toque = *tenho*, toque de novo = *repetida*, **segure** = tirar uma. No computador: clique, e Shift+clique ou botão direito para tirar.
-- **Escanear pela câmera:** aponte a câmera para o verso da figurinha (o número no quadro branco) e o app soma sozinho, avisando **NOVA** ou **REPETIDA** com som e vibração. Tem *Desfazer* e um campo para digitar o número (escudos, CB, Mascotes e Cards vão por ele).
+- **Escanear pela câmera:** aponte a câmera para o verso da figurinha (o número no quadro branco) e o app lê sozinho, com som e vibração. Modo **Coleção** marca no álbum e avisa **NOVA** ou **REPETIDA**; modo **Troca** só confere o monte do amigo e avisa **PRECISO** ou **JÁ TENHO**, com a lista do que você precisa pra copiar ou marcar como recebidas. Tem **histórico de leituras** com *Desfazer*.
 - **Progresso** do álbum (512 figurinhas) e dos cards (98) sempre visível no topo.
 - **Busca** por time, código ou número (ex.: `233`, `E5`) e filtros **Faltam / Repetidas / Separadas**.
+- **Só as que faltam** e **Esconder completos** sempre à mão na barra das séries; o funil de cada time mostra só as que faltam dele.
+- **Lista de faltantes** compacta (por série e time) para copiar, compartilhar ou imprimir.
 - **Escudos** dos 40 clubes das Séries A e B.
-- **Accordion por time:** recolha o time que já revisou numa troca (o estado fica salvo no aparelho).
+- **Séries recolhíveis** com progresso de cada uma (`tenho/total · faltam N`).
 - **Compartilhar minha lista** pelo WhatsApp (repetidas + faltantes) e **colar** a lista de outra pessoa para ver o que você tem para oferecer e o que ela tem para você.
 - **Atualizar a coleção** colando de volta uma lista gerada pelo próprio app.
 - **Modo separando** e **listas por amigo:** separe as repetidas de cada troca e marque como entregues.

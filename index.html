@@ -92,7 +92,7 @@
 <div id="separationBanner" class="separation-banner hidden"></div>
 
 <aside id="onboarding" class="onboarding hidden" aria-label="Como usar">
-  <p class="onboarding-text"><b>Como usar:</b> toque numa figurinha pra marcar <span class="dot dot-1"></span> <b>tenho</b>; toque de novo pra somar <span class="dot dot-2"></span> <b>repetida</b>; <b>segure</b> pra tirar uma. A lupa busca por número (ex: 233) e o botão ao lado do time marca "já vi esse".</p>
+  <p class="onboarding-text"><b>Como usar:</b> toque numa figurinha pra marcar <span class="dot dot-1"></span> <b>tenho</b>; toque de novo pra somar <span class="dot dot-2"></span> <b>repetida</b>; <b>segure</b> pra tirar uma. A lupa busca por número (ex: 233); <b>Só as que faltam</b> filtra o álbum todo e o funil de cada time filtra só ele. A câmera no topo lê o número do verso.</p>
   <button id="onboardingClose" class="btn btn-tiny btn-primary">Entendi</button>
 </aside>
 
@@ -116,11 +116,12 @@
     <div class="drawer-actions">
       <button id="openImportBtn" class="btn btn-primary" data-icon="clipboard"> Colar lista</button>
       <button id="scanDrawerBtn" class="btn" data-icon="camera"> Escanear figurinhas (câmera)</button>
+      <button id="missingListBtn" class="btn" data-icon="clipboard"> Lista de faltantes</button>
       <button id="shareListBtn" class="btn" data-icon="share"> Compartilhar minha lista</button>
       <button id="copyFullListBtn" class="btn" data-icon="copy"> Copiar minha lista completa</button>
       <button id="copyAllBtn" class="btn" data-icon="copy"> Copiar todas as repetidas</button>
       <button id="copyMissingBtn" class="btn" data-icon="copy"> Copiar as que faltam</button>
-      <button id="expandTeamsBtn" class="btn" data-icon="chevronsUpDown"> Expandir todos os times</button>
+      <button id="expandTeamsBtn" class="btn" data-icon="chevronsUpDown"> Mostrar todas as figurinhas</button>
       <button id="separationModeBtn" class="btn" data-icon="package"> Modo separando</button>
       <button id="myListsBtn" class="btn" data-icon="folder"> Minhas listas</button>
       <button id="exportJsonBtn" class="btn" data-icon="download"> Exportar dados (JSON)</button>
@@ -213,30 +214,62 @@
   </div>
 </div>
 
+<!-- Lista compacta das que faltam (pra conferir na banca / imprimir) -->
+<div id="missingOverlay" class="overlay hidden">
+  <div class="modal modal-wide">
+    <div class="modal-header">
+      <h2>Lista de faltantes</h2>
+      <button id="closeMissingBtn" class="btn-icon" aria-label="Fechar" data-icon="x"></button>
+    </div>
+    <p id="missingSummary" class="missing-summary"></p>
+    <div class="missing-actions">
+      <button id="missingCopyBtn" class="btn btn-tiny" data-icon="copy"> Copiar</button>
+      <button id="missingShareBtn" class="btn btn-tiny" data-icon="share"> Compartilhar</button>
+      <button id="missingPrintBtn" class="btn btn-tiny"> Imprimir</button>
+    </div>
+    <div id="missingContent" class="missing-content"></div>
+  </div>
+</div>
+
 <!-- Escanear figurinhas pela câmera (verso: número no quadro branco) -->
 <div id="scanOverlay" class="scan-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
   <div class="scan-panel">
     <div class="scan-header">
-      <h2 id="scanTitle">Escanear figurinhas</h2>
+      <h2 id="scanTitle">Escanear</h2>
+      <button id="scanDebugBtn" class="btn btn-tiny" aria-pressed="false" title="Mostrar o que o leitor está vendo">?</button>
+      <button id="scanZoomBtn" class="btn btn-tiny hidden" title="Zoom da câmera">2×</button>
       <button id="scanTorchBtn" class="btn btn-tiny hidden" aria-pressed="false">Lanterna</button>
       <button id="closeScanBtn" class="btn-icon" aria-label="Fechar" data-icon="x"></button>
     </div>
+    <div class="scan-modes" role="group" aria-label="Modo do scanner">
+      <button class="scan-mode" data-scan-mode="colecao" aria-pressed="true"><b>Coleção</b><span>marca no álbum</span></button>
+      <button class="scan-mode" data-scan-mode="troca" aria-pressed="false"><b>Troca</b><span>só confere, não marca</span></button>
+    </div>
     <div class="scan-stage">
       <video id="scanVideo" playsinline muted autoplay></video>
-      <div class="scan-guide" aria-hidden="true"><span>Encaixe o número aqui</span></div>
+      <div class="scan-guide" aria-hidden="true"><span>Aponte para o número</span></div>
       <div id="scanStatus" class="scan-status" role="status" aria-live="polite">Abrindo câmera…</div>
       <div id="scanResult" class="scan-result hidden" role="alert"></div>
+      <div id="scanDebug" class="scan-debug hidden">
+        <canvas id="scanDebugCanvas" width="160" height="80"></canvas>
+        <span id="scanDebugText">—</span>
+      </div>
     </div>
-    <form id="scanManualForm" class="scan-manual" autocomplete="off">
-      <input id="scanManualInput" type="text" inputmode="numeric" enterkeyhint="done" placeholder="Ou digite: 413, E5, CB12, M3" aria-label="Digitar número da figurinha">
-      <button type="submit" class="btn btn-primary">Somar</button>
-    </form>
-    <div class="scan-footer">
+    <div class="scan-session">
       <div id="scanTally" class="scan-tally">Aponte a câmera para o verso da figurinha.</div>
-      <button id="scanUndoBtn" class="btn btn-tiny" disabled>Desfazer última</button>
+      <div id="scanNeed" class="scan-need hidden">
+        <div id="scanNeedText" class="scan-need-text"></div>
+        <div class="scan-need-actions">
+          <button id="scanNeedCopyBtn" class="btn btn-tiny" data-icon="copy"> Copiar</button>
+          <button id="scanNeedReceiveBtn" class="btn btn-tiny btn-owned" data-icon="check"> Marcar como recebidas</button>
+        </div>
+      </div>
     </div>
-    <div id="scanHistory" class="scan-history" aria-label="Últimas leituras"></div>
-    <p class="hint scan-hint">A câmera lê os números de 1 a 450 (jogadores, painéis e Feminino). Escudos (E), CB, Mascotes e Cards: digite no campo acima. Cada figurinha conta uma vez; pra contar outra igual, tire da frente e coloque a próxima.</p>
+    <div class="scan-log-head">
+      <span>Histórico de leituras</span>
+      <button id="scanLogClearBtn" class="btn btn-tiny">Limpar</button>
+    </div>
+    <ol id="scanLog" class="scan-log" aria-label="Histórico de leituras"></ol>
   </div>
 </div>
 

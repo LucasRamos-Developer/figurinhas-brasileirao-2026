@@ -39,6 +39,7 @@
     plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
     minus: '<path d="M5 12h14"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    filter: '<path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/>',
     camera: '<path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/>',
     moon: '<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>',
   };
@@ -475,13 +476,16 @@
       cards.add(cell.closest('.team-card'));
     });
     const f = filterState();
+    const blocks = new Set();
     cards.forEach((card) => {
       updateTeamBar(card);
+      blocks.add(card.closest('.group-block'));
       if (f.active) {
         applyFilterToCard(card, f);
         updateBlock(card.closest('.group-block'), f);
       }
     });
+    blocks.forEach(updateSectionProgress);
     if (f.active) refreshFilterUi(f);
     renderHeaderProgress();
     renderDrawerStats();
@@ -647,8 +651,9 @@
     return wrap;
   }
 
-  // Times já "vistos" numa troca: recolhidos pelo botão do cabeçalho (nome e
-  // escudo não recolhem, pra não recolher sem querer). Fica salvo no aparelho.
+  // Botão de filtro no cabeçalho do time: liga "só as que faltam" só pra ele
+  // (o filtro global fica na barra de cima). A classe/Set seguem com o nome
+  // "collapsed" pra manter a preferência já salva no aparelho.
   const COLLAPSED_TEAMS_KEY = 'figurinhas-brasileirao-2026-teams-collapsed';
   const collapsedTeams = new Set();
   try {
@@ -665,9 +670,9 @@
   function setTeamCollapsedUi(card, collapsed) {
     card.classList.toggle('collapsed', collapsed);
     const btn = card.querySelector('.collapse-btn');
-    btn.setAttribute('aria-expanded', String(!collapsed));
-    btn.setAttribute('aria-label', (collapsed ? 'Expandir ' : 'Recolher ') + card._team.name);
-    btn.title = collapsed ? 'Expandir time' : 'Marcar como visto (recolher)';
+    btn.setAttribute('aria-pressed', String(collapsed));
+    btn.setAttribute('aria-label', (collapsed ? 'Mostrar todas de ' : 'Mostrar só as que faltam de ') + card._team.name);
+    btn.title = collapsed ? 'Mostrar todas' : 'Mostrar só as que faltam';
   }
 
   function toggleTeamCollapsed(card) {
@@ -677,13 +682,21 @@
     else collapsedTeams.delete(code);
     saveCollapsedTeams();
     setTeamCollapsedUi(card, collapsed);
+    const f = filterState();
+    applyFilterToCard(card, f);
+    updateBlock(card.closest('.group-block'), f);
+    refreshFilterUi(f);
   }
 
+  // Volta tudo ao normal: tira o "só as que faltam" de todos os times e o
+  // filtro global.
   function expandAllTeams() {
     collapsedTeams.clear();
     saveCollapsedTeams();
     document.querySelectorAll('.team-card.collapsed').forEach((card) => setTeamCollapsedUi(card, false));
-    showToast('Todos os times expandidos.');
+    setHideComplete(false);
+    setViewMode('all');
+    showToast('Mostrando todas as figurinhas.');
   }
 
   function updateTeamBar(card) {
@@ -727,7 +740,7 @@
 
     const collapseBtn = document.createElement('button');
     collapseBtn.className = 'collapse-btn';
-    collapseBtn.appendChild(icon('chevronDown'));
+    collapseBtn.appendChild(icon('filter'));
     collapseBtn.addEventListener('click', () => toggleTeamCollapsed(card));
 
     header.append(badge, name, code, copyBtn, collapseBtn);
@@ -748,6 +761,10 @@
     teamSlots(team, meta).forEach((slot) => grid.appendChild(stickerCell(team, slot)));
     if (grid.firstElementChild) grid.firstElementChild.tabIndex = 0;
     card.appendChild(grid);
+    const done = document.createElement('p');
+    done.className = 'team-done';
+    done.textContent = 'Nenhuma faltando neste time ✓';
+    card.appendChild(done);
     setTeamCollapsedUi(card, collapsedTeams.has(team.code));
 
     return card;
@@ -766,6 +783,22 @@
   function renderSectionNav() {
     const nav = document.getElementById('sectionNav');
     nav.innerHTML = '';
+    const missing = document.createElement('button');
+    missing.id = 'navMissingToggle';
+    missing.className = 'section-chip nav-toggle';
+    missing.appendChild(icon('filter'));
+    missing.appendChild(document.createTextNode(' Só as que faltam'));
+    missing.addEventListener('click', () => setViewMode(viewMode === 'missing' ? 'all' : 'missing'));
+    const complete = document.createElement('button');
+    complete.id = 'navHideCompleteToggle';
+    complete.className = 'section-chip nav-toggle';
+    complete.textContent = 'Esconder completos';
+    complete.addEventListener('click', () => setHideComplete(!hideComplete));
+    const sep = document.createElement('span');
+    sep.className = 'section-nav-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    nav.append(missing, complete, sep);
+    syncGlobalToggles();
     SECTIONS.forEach((section) => {
       const btn = document.createElement('button');
       btn.className = 'section-chip';
@@ -842,15 +875,14 @@
 
       const h2 = document.createElement('h2');
       h2.className = 'group-title';
+      const chevron = icon('chevronDown');
+      chevron.classList.add('group-chevron');
       const titleText = document.createElement('span');
       titleText.className = 'group-title-text';
       titleText.textContent = section.title;
-      const count = document.createElement('span');
-      count.className = 'group-count';
-      count.textContent = section.teams.length;
-      const chevron = icon('chevronDown');
-      chevron.classList.add('group-chevron');
-      h2.append(titleText, count, chevron);
+      const progress = document.createElement('span');
+      progress.className = 'group-progress';
+      h2.append(chevron, titleText, progress);
       h2.setAttribute('role', 'button');
       h2.tabIndex = 0;
       h2.addEventListener('click', () => toggleSection(section.title));
@@ -868,8 +900,29 @@
       block.appendChild(grid);
 
       container.appendChild(block);
+      updateSectionProgress(block);
     });
     applyFilter();
+  }
+
+  function sectionProgress(section) {
+    let owned = 0;
+    let total = 0;
+    section.teams.forEach((team) => {
+      const meta = teamMeta(team);
+      total += meta.stickerCount;
+      owned += teamProgress(team, meta).owned;
+    });
+    return { owned, total };
+  }
+
+  function updateSectionProgress(block) {
+    const section = SECTIONS.find((s) => s.title === block.dataset.title);
+    if (!section) return;
+    const { owned, total } = sectionProgress(section);
+    const el = block.querySelector('.group-progress');
+    el.textContent = owned === total ? `${owned}/${total} · completo ✓` : `${owned}/${total} · faltam ${total - owned}`;
+    block.classList.toggle('complete', owned === total);
   }
 
   function renderAll() {
@@ -886,9 +939,14 @@
   // "CB12"), destaca essa figurinha.
   let viewMode = 'all';
 
+  // "Esconder completos": some com os times que já têm todas. Salvo no aparelho.
+  const HIDE_COMPLETE_KEY = 'figurinhas-brasileirao-2026-hide-complete';
+  let hideComplete = false;
+  try { hideComplete = localStorage.getItem(HIDE_COMPLETE_KEY) === '1'; } catch (e) { /* padrão */ }
+
   function filterState() {
     const q = document.getElementById('filterInput').value.trim().toLowerCase();
-    return { q, mode: viewMode, active: q !== '' || viewMode !== 'all' };
+    return { q, mode: viewMode, hideComplete, active: q !== '' || viewMode !== 'all' };
   }
 
   function cellPassesMode(key, mode) {
@@ -898,19 +956,27 @@
     return true;
   }
 
+  // Time com o botão de filtro ligado mostra só as que faltam dele, além do
+  // que o filtro global já pede. Time completo nesse estado mostra um aviso
+  // em vez de sumir (só some quando há filtro global ou "esconder completos").
   function applyFilterToCard(card, f) {
     const teamHit = !f.q || card.dataset.search.includes(f.q);
+    // Buscando por texto, o filtro do time sai da frente pra achar o resultado.
+    const onlyMissing = card.classList.contains('collapsed') && !f.q;
     let labelHit = false;
     let anyCell = false;
     card.querySelectorAll('.sticker').forEach((cell) => {
-      const show = cellPassesMode(cell.dataset.key, f.mode);
+      const key = cell.dataset.key;
+      const show = cellPassesMode(key, f.mode) && (!onlyMissing || getCount(key) === 0);
       const hit = show && !!f.q && cell.dataset.label === f.q;
       cell.classList.toggle('cell-hidden', !show);
       cell.classList.toggle('found', hit);
       if (hit) labelHit = true;
       if (show) anyCell = true;
     });
-    card.classList.toggle('hidden-by-filter', !((teamHit || labelHit) && anyCell));
+    card.classList.toggle('all-done', !anyCell);
+    const hiddenComplete = f.hideComplete && card.classList.contains('complete');
+    card.classList.toggle('hidden-by-filter', !(teamHit || labelHit) || (!anyCell && f.active) || hiddenComplete);
   }
 
   // Filtrando, as seções recolhidas abrem sozinhas (senão o resultado ficaria
@@ -927,8 +993,6 @@
     const anyCard = !!document.querySelector('.team-card:not(.hidden-by-filter)');
     document.getElementById('filterEmpty').classList.toggle('hidden', !f.active || anyCard);
     document.getElementById('searchToggleBtn').classList.toggle('active', f.active);
-    // Buscando por texto, times recolhidos abrem pra mostrar o resultado.
-    document.getElementById('groups').classList.toggle('is-searching', f.q !== '');
   }
 
   function applyFilter() {
@@ -952,7 +1016,24 @@
     document.querySelectorAll('#filterChips [data-mode]').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
     });
+    syncGlobalToggles();
     applyFilter();
+  }
+
+  function setHideComplete(on) {
+    hideComplete = on;
+    try { localStorage.setItem(HIDE_COMPLETE_KEY, on ? '1' : '0'); } catch (e) { /* ignora */ }
+    syncGlobalToggles();
+    applyFilter();
+  }
+
+  // Botões globais sempre visíveis na barra das séries (no celular os
+  // filtros do topo ficam escondidos atrás da lupa).
+  function syncGlobalToggles() {
+    const missing = document.getElementById('navMissingToggle');
+    if (missing) missing.setAttribute('aria-pressed', String(viewMode === 'missing'));
+    const complete = document.getElementById('navHideCompleteToggle');
+    if (complete) complete.setAttribute('aria-pressed', String(hideComplete));
   }
 
   // Em telas pequenas a busca fica recolhida atrás de um ícone pra não gastar
@@ -1804,24 +1885,99 @@
     reader.readAsText(file);
   }
 
+  // ---------- Lista compacta de faltantes ----------
+  // Só os números que faltam, por série e time — pra conferir na banca,
+  // mandar pra alguém ou imprimir. Mesmo formato do "Copiar as que faltam".
+
+  function missingBySection() {
+    return SECTIONS.map((section) => ({ title: section.title, blocks: listBlocks(section.teams, missingLabel) }))
+      .filter((s) => s.blocks.length > 0);
+  }
+
+  function buildMissingText() {
+    const s = computeSummary();
+    const head = `Brasileirão 2026 — faltam ${s.totalCodes - s.ownedCodes} figurinhas e ${s.totalCards - s.ownedCards} cards`;
+    return [head].concat(missingBySection().map((sec) => sec.title.toUpperCase() + '\n' + sec.blocks.join('\n\n'))).join('\n\n');
+  }
+
+  function renderMissingList() {
+    const s = computeSummary();
+    document.getElementById('missingSummary').textContent =
+      `Faltam ${s.totalCodes - s.ownedCodes} de ${s.totalCodes} figurinhas · ${s.totalCards - s.ownedCards} de ${s.totalCards} cards`;
+    const content = document.getElementById('missingContent');
+    content.textContent = '';
+    const sections = missingBySection();
+    if (sections.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'hint';
+      p.textContent = 'Não falta nada. Álbum completo!';
+      content.appendChild(p);
+      return;
+    }
+    sections.forEach((sec) => {
+      const h3 = document.createElement('h3');
+      h3.className = 'missing-section';
+      h3.textContent = sec.title;
+      content.appendChild(h3);
+      const dl = document.createElement('dl');
+      dl.className = 'missing-grid';
+      sec.blocks.forEach((b) => {
+        const [code, ...lines] = b.split('\n');
+        const dt = document.createElement('dt');
+        dt.textContent = code;
+        const dd = document.createElement('dd');
+        dd.textContent = lines.join(', ');
+        dl.append(dt, dd);
+      });
+      content.appendChild(dl);
+    });
+  }
+
+  function openMissingList() {
+    rememberFocus();
+    renderMissingList();
+    document.getElementById('missingOverlay').classList.remove('hidden');
+    syncHistory();
+    document.getElementById('closeMissingBtn').focus();
+  }
+
+  function closeMissingList() {
+    document.getElementById('missingOverlay').classList.add('hidden');
+    syncHistory();
+  }
+
+  function printMissingList() {
+    document.body.classList.add('print-missing');
+    window.print();
+    document.body.classList.remove('print-missing');
+  }
+
   // ---------- Scanner (câmera + OCR do número no verso) ----------
   //
-  // O verso de toda figurinha numerada tem o número grande num quadro branco.
-  // A câmera mostra uma moldura; só o recorte dela vai pro OCR (Tesseract.js,
-  // baixado do CDN só quando o scanner abre pela primeira vez). Cada leitura
-  // válida precisa se repetir SCAN_STABLE_READS vezes seguidas pra contar, e
-  // a mesma figurinha parada na frente não conta de novo: o número só volta a
-  // valer depois de SCAN_REARM_MS sem ser lido (a figurinha saiu da frente)
-  // ou quando outro número é contado.
+  // O verso de toda figurinha numerada tem o número grande num quadro branco
+  // sobre um fundo cinza. A cada quadro do vídeo: recorta a área da mira,
+  // ACHA o quadro branco ali dentro (não precisa encher a mira — numa foto
+  // normal de celular o quadro ocupa só ~1/3 da largura), isola os dígitos e
+  // passa pro OCR (Tesseract.js, baixado do CDN só na primeira abertura).
+  // Uma leitura vale quando se repete SCAN_STABLE_READS vezes seguidas; a
+  // mesma figurinha parada não conta de novo até sair da frente por
+  // SCAN_REARM_MS (ou outro número ser contado).
+  //
+  // Modos: "coleção" soma no álbum (NOVA/REPETIDA); "troca" só confere se você
+  // precisa (PRECISO/JÁ TENHO) — pra olhar o monte do amigo sem mexer em nada.
 
   const OCR_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-  const SCAN_INTERVAL_MS = 250;
+  const SCAN_INTERVAL_MS = 200;
+  const SCAN_MIN_CONF_BOX = 65; // quadro branco localizado: leitura mais confiável
   const SCAN_MIN_CONF = 75;
   const SCAN_STABLE_READS = 2;
   const SCAN_REARM_MS = 2000;
+  const SCAN_DETECT_MAX = 360; // lado maior da imagem usada pra achar o quadro
   const SCAN_CROP_HEIGHT = 160;
   const SCAN_DIGIT_HEIGHT = 64;
-  const SCAN_HISTORY_MAX = 30;
+  const SCAN_LOG_KEY = 'figurinhas-brasileirao-2026-scanlog';
+  const SCAN_MODE_KEY = 'figurinhas-brasileirao-2026-scanmode';
+  const SCAN_LOG_MAX = 300;
 
   let ocrWorkerPromise = null;
   const scan = {
@@ -1832,15 +1988,52 @@
     candidateHits: 0,
     lastCounted: null,
     lastSeenAt: 0,
-    history: [],
-    newCount: 0,
-    dupeCount: 0,
+    mode: 'colecao',
+    sessionStart: 0,
+    need: [], // modo troca: chaves que você precisa, na ordem em que apareceram
     torchOn: false,
+    zoomLevels: null, // [1, 2] quando a câmera tem zoom
+    zoomIndex: 0,
     canvas: null,
     workCanvas: null,
+    detectCanvas: null,
     audio: null,
     resultTimer: null,
+    debug: false,
+    tooClose: false,
+    clearArmed: false,
   };
+
+  // ---- Histórico persistente ----
+
+  let scanLog = null;
+
+  function getScanLog() {
+    if (scanLog) return scanLog;
+    scanLog = [];
+    try {
+      const raw = JSON.parse(localStorage.getItem(SCAN_LOG_KEY) || '[]');
+      if (Array.isArray(raw)) {
+        scanLog = raw.filter((e) => e && typeof e.key === 'string' && Number.isFinite(e.at) && typeof e.result === 'string');
+      }
+    } catch (e) { /* começa vazio */ }
+    return scanLog;
+  }
+
+  function saveScanLog() {
+    try {
+      localStorage.setItem(SCAN_LOG_KEY, JSON.stringify(getScanLog().slice(0, SCAN_LOG_MAX)));
+    } catch (e) { /* segue sem salvar */ }
+  }
+
+  function logScan(key, result) {
+    const log = getScanLog();
+    log.unshift({ key, at: Date.now(), mode: scan.mode, result });
+    if (log.length > SCAN_LOG_MAX) log.length = SCAN_LOG_MAX;
+    saveScanLog();
+  }
+
+  // ---- OCR ----
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -1871,10 +2064,16 @@
     return ocrWorkerPromise;
   }
 
+  // ---- Câmera ----
+
   function setScanStatus(msg) {
     const el = document.getElementById('scanStatus');
     el.textContent = msg;
     el.classList.toggle('hidden', !msg);
+  }
+
+  function videoTrack() {
+    return scan.stream ? scan.stream.getVideoTracks()[0] : null;
   }
 
   function stopCamera() {
@@ -1883,16 +2082,17 @@
     if (scan.stream) scan.stream.getTracks().forEach((t) => t.stop());
     scan.stream = null;
     scan.torchOn = false;
-    const video = document.getElementById('scanVideo');
-    video.srcObject = null;
+    scan.zoomLevels = null;
+    document.getElementById('scanVideo').srcObject = null;
     const torchBtn = document.getElementById('scanTorchBtn');
     torchBtn.classList.add('hidden');
     torchBtn.setAttribute('aria-pressed', 'false');
+    document.getElementById('scanZoomBtn').classList.add('hidden');
   }
 
   async function startCamera() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setScanStatus('Câmera indisponível neste navegador. Digite o número no campo abaixo.');
+      setScanStatus('Câmera indisponível neste navegador.');
       return;
     }
     setScanStatus('Abrindo câmera…');
@@ -1900,14 +2100,14 @@
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       });
     } catch (e) {
       if (!scan.active) return;
       const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
       setScanStatus(denied
-        ? 'Sem permissão pra câmera. Libere nas configurações do navegador ou digite o número abaixo.'
-        : 'Não consegui abrir a câmera. Digite o número no campo abaixo.');
+        ? 'Sem permissão pra câmera. Libere nas configurações do navegador.'
+        : 'Não consegui abrir a câmera.');
       return;
     }
     if (!scan.active || document.hidden) {
@@ -1919,14 +2119,14 @@
     const video = document.getElementById('scanVideo');
     video.srcObject = stream;
     video.play().catch(() => { /* autoplay já cuida */ });
-    setupTorch(stream);
+    setupCameraControls();
 
     setScanStatus('Carregando leitor… (só a primeira vez demora)');
     try {
       await loadOcr();
     } catch (e) {
       console.warn('Falha ao carregar o OCR.', e);
-      if (scan.active) setScanStatus('Não consegui baixar o leitor (sem internet?). Digite o número abaixo.');
+      if (scan.active) setScanStatus('Não consegui baixar o leitor (sem internet?).');
       return;
     }
     if (!scan.active || scan.stream !== stream) return;
@@ -1934,14 +2134,42 @@
     scheduleScan();
   }
 
-  function setupTorch(stream) {
-    const track = stream.getVideoTracks()[0];
+  // Foco contínuo, lanterna e zoom quando a câmera oferece. Com zoom 2× dá
+  // pra segurar a figurinha mais longe, onde o celular consegue focar.
+  function setupCameraControls() {
+    const track = videoTrack();
     const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+    if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+      track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    }
     document.getElementById('scanTorchBtn').classList.toggle('hidden', !caps.torch);
+    if (caps.zoom && caps.zoom.max >= 1.5) {
+      const min = caps.zoom.min || 1;
+      scan.zoomLevels = [Math.max(min, 1), Math.min(caps.zoom.max, 2)];
+      scan.zoomIndex = 1;
+      applyZoom();
+      document.getElementById('scanZoomBtn').classList.remove('hidden');
+    }
+  }
+
+  function applyZoom() {
+    const track = videoTrack();
+    if (!track || !scan.zoomLevels) return;
+    const level = scan.zoomLevels[scan.zoomIndex];
+    track.applyConstraints({ advanced: [{ zoom: level }] }).catch(() => {});
+    // O botão mostra pra qual zoom ele vai trocar.
+    const other = scan.zoomLevels[1 - scan.zoomIndex];
+    document.getElementById('scanZoomBtn').textContent = (Math.round(other * 10) / 10) + '×';
+  }
+
+  function toggleZoom() {
+    if (!scan.zoomLevels) return;
+    scan.zoomIndex = 1 - scan.zoomIndex;
+    applyZoom();
   }
 
   function toggleTorch() {
-    const track = scan.stream && scan.stream.getVideoTracks()[0];
+    const track = videoTrack();
     if (!track) return;
     const next = !scan.torchOn;
     track.applyConstraints({ advanced: [{ torch: next }] }).then(() => {
@@ -1950,19 +2178,35 @@
     }).catch(() => showToast('Não deu pra ligar a lanterna.'));
   }
 
+  // ---- Abrir / fechar / modo ----
+
+  function setScanMode(mode) {
+    scan.mode = mode === 'troca' ? 'troca' : 'colecao';
+    try { localStorage.setItem(SCAN_MODE_KEY, scan.mode); } catch (e) { /* ignora */ }
+    document.querySelectorAll('#scanOverlay [data-scan-mode]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.scanMode === scan.mode));
+    });
+    document.getElementById('scanOverlay').classList.toggle('mode-troca', scan.mode === 'troca');
+    // Trocar de modo libera a figurinha que está na frente pra ser lida de novo.
+    scan.lastCounted = null;
+    document.getElementById('scanResult').classList.add('hidden');
+    renderScanSession();
+  }
+
   function openScanner() {
     rememberFocus();
     scan.active = true;
     scan.candidate = null;
     scan.candidateHits = 0;
     scan.lastCounted = null;
-    scan.history = [];
-    scan.newCount = 0;
-    scan.dupeCount = 0;
+    scan.sessionStart = Date.now();
+    scan.need = [];
+    let savedMode = 'colecao';
+    try { savedMode = localStorage.getItem(SCAN_MODE_KEY) || 'colecao'; } catch (e) { /* padrão */ }
     document.getElementById('scanResult').classList.add('hidden');
     document.getElementById('scanOverlay').classList.remove('hidden');
     document.body.classList.add('scan-open');
-    renderScanSession();
+    setScanMode(savedMode);
     // O áudio precisa nascer num gesto do usuário (iOS), então cria aqui.
     if (!scan.audio && (window.AudioContext || window.webkitAudioContext)) {
       try { scan.audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { /* sem bip */ }
@@ -1983,6 +2227,8 @@
     renderAll();
   }
 
+  // ---- Leitura ----
+
   function scheduleScan() {
     clearTimeout(scan.timer);
     scan.timer = setTimeout(scanTick, SCAN_INTERVAL_MS);
@@ -1995,11 +2241,19 @@
     if (video.readyState >= 2 && video.videoWidth > 0) {
       try {
         const worker = await loadOcr();
-        const canvas = grabGuideRegion(video);
-        if (!canvas) handleRead(null);
-        else {
-          const { data } = await worker.recognize(canvas);
-          if (scan.active) handleRead(parseRead(data));
+        const shot = grabNumber(video);
+        if (!shot) {
+          showScanDebug(null, scan.tooClose ? 'perto demais' : 'sem número na mira');
+          handleRead(null);
+          if (scan.tooClose && !scan.lastCounted) setScanStatus('Afaste um pouco a figurinha');
+        } else {
+          const { data } = await worker.recognize(shot.canvas);
+          const text = (data && data.text ? data.text : '').replace(/\s+/g, '');
+          showScanDebug(shot.canvas, `Li "${text}" · ${Math.round(data.confidence || 0)}% · quadro ${shot.boxFound ? 'achado' : 'não achado'}`);
+          if (!scan.lastCounted && document.getElementById('scanStatus').textContent.startsWith('Afaste')) {
+            setScanStatus('Procurando número…');
+          }
+          if (scan.active) handleRead(parseRead(text, data.confidence, shot.boxFound));
         }
       } catch (e) {
         console.warn('Falha numa leitura do scanner.', e);
@@ -2008,13 +2262,9 @@
     if (scan.active && scan.stream) scheduleScan();
   }
 
-  // Recorta do vídeo exatamente o que aparece dentro da moldura (o vídeo usa
-  // object-fit: cover, então desconta o corte/escala) e entrega ao OCR só o
-  // número: preto-e-branco, sem o que encosta na borda do recorte (a borda
-  // do quadro branco e o fundo cinza do verso), recortado justo e redimensionado
-  // pra uma altura fixa. Testado com fotos reais do verso: lê de ~75% a 110%
-  // do tamanho da moldura. Devolve null quando não há nada parecido com texto.
-  function grabGuideRegion(video) {
+  // Área do vídeo (em pixels do vídeo) por trás da mira, com folga em volta —
+  // o vídeo usa object-fit: cover, então desconta o corte e a escala.
+  function guideSourceRect(video) {
     const vr = video.getBoundingClientRect();
     const gr = document.querySelector('#scanOverlay .scan-guide').getBoundingClientRect();
     const iw = video.videoWidth;
@@ -2023,44 +2273,59 @@
     const scale = Math.max(vr.width / iw, vr.height / ih);
     const offX = (vr.width - iw * scale) / 2;
     const offY = (vr.height - ih * scale) / 2;
-    const inset = 0.04;
-    let sx = (gr.left - vr.left - offX) / scale + (gr.width / scale) * inset;
-    let sy = (gr.top - vr.top - offY) / scale + (gr.height / scale) * inset;
-    let sw = (gr.width / scale) * (1 - 2 * inset);
-    let sh = (gr.height / scale) * (1 - 2 * inset);
-    sx = Math.max(0, sx);
-    sy = Math.max(0, sy);
-    sw = Math.min(sw, iw - sx);
-    sh = Math.min(sh, ih - sy);
-    if (sw < 8 || sh < 8) return null;
+    const slack = 0.2;
+    const gw = gr.width / scale;
+    const gh = gr.height / scale;
+    let x = (gr.left - vr.left - offX) / scale - gw * slack;
+    let y = (gr.top - vr.top - offY) / scale - gh * slack;
+    let w = gw * (1 + 2 * slack);
+    let h = gh * (1 + 2 * slack);
+    x = Math.max(0, x);
+    y = Math.max(0, y);
+    w = Math.min(w, iw - x);
+    h = Math.min(h, ih - y);
+    if (w < 16 || h < 16) return null;
+    return { x, y, w, h };
+  }
 
+  // Devolve { canvas, boxFound } com os dígitos prontos pro OCR, ou null.
+  function grabNumber(video) {
+    const area = guideSourceRect(video);
+    if (!area) return null;
     if (!scan.canvas) {
       scan.canvas = document.createElement('canvas');
       scan.workCanvas = document.createElement('canvas');
+      scan.detectCanvas = document.createElement('canvas');
     }
+    const box = findWhiteBox(video, area);
+    // Dentro do quadro achado, tira uma beirada pra não pegar a borda dele;
+    // sem quadro, usa a mira inteira (o isolateDigits apaga o que encosta na
+    // borda do recorte).
+    const src = box
+      ? { x: box.x + box.w * 0.06, y: box.y + box.h * 0.08, w: box.w * 0.88, h: box.h * 0.84 }
+      : area;
     const work = scan.workCanvas;
     work.height = SCAN_CROP_HEIGHT;
-    work.width = Math.round(sw * (SCAN_CROP_HEIGHT / sh));
+    work.width = Math.max(8, Math.round(src.w * (SCAN_CROP_HEIGHT / src.h)));
     const wctx = work.getContext('2d', { willReadFrequently: true });
     wctx.imageSmoothingQuality = 'high';
-    wctx.drawImage(video, sx, sy, sw, sh, 0, 0, work.width, work.height);
-    return isolateDigits(wctx, work.width, work.height, scan.canvas);
+    wctx.drawImage(video, src.x, src.y, src.w, src.h, 0, 0, work.width, work.height);
+    const canvas = isolateDigits(wctx, work.width, work.height, scan.canvas);
+    return canvas ? { canvas, boxFound: !!box } : null;
   }
 
-  function isolateDigits(ctx, W, H, out) {
-    const img = ctx.getImageData(0, 0, W, H);
-    const px = img.data;
-    const n = W * H;
-    const ink = new Uint8Array(n);
+  function toGray(px, n) {
     const gray = new Uint8Array(n);
-    const hist = new Uint32Array(256);
     for (let i = 0; i < n; i++) {
-      const g = (px[i * 4] * 299 + px[i * 4 + 1] * 587 + px[i * 4 + 2] * 114) / 1000 | 0;
-      gray[i] = g;
-      hist[g]++;
+      gray[i] = (px[i * 4] * 299 + px[i * 4 + 1] * 587 + px[i * 4 + 2] * 114) / 1000 | 0;
     }
-    // Limiar de Otsu. O número é sempre escuro sobre o quadro branco, então
-    // não inverte (inverter fazia o quadro inteiro virar "tinta").
+    return gray;
+  }
+
+  function otsuThreshold(gray) {
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
+    const n = gray.length;
     let sum = 0;
     for (let t = 0; t < 256; t++) sum += t * hist[t];
     let sumB = 0;
@@ -2081,9 +2346,99 @@
         threshold = t;
       }
     }
+    return threshold;
+  }
+
+  // Acha o quadro branco do número: a maior mancha CLARA e "cheia" (não um
+  // anel como a margem branca da figurinha), com formato de retângulo
+  // deitado. Trabalha numa versão reduzida da área e devolve o retângulo em
+  // pixels do vídeo, ou null.
+  function findWhiteBox(video, area) {
+    const k = Math.min(1, SCAN_DETECT_MAX / Math.max(area.w, area.h));
+    const W = Math.max(8, Math.round(area.w * k));
+    const H = Math.max(8, Math.round(area.h * k));
+    const c = scan.detectCanvas;
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(video, area.x, area.y, area.w, area.h, 0, 0, W, H);
+    const n = W * H;
+    const gray = toGray(ctx.getImageData(0, 0, W, H).data, n);
+
+    // Limiar do "claro": entre a mediana e o topo do histograma. Se quase
+    // tudo é claro (quadro maior que a mira), não há o que localizar.
+    const sorted = Array.from(gray).sort((a, b) => a - b);
+    const p50 = sorted[n >> 1];
+    const p95 = sorted[Math.floor(n * 0.95)];
+    // Quase tudo claro = o quadro branco é maior que a mira (perto demais).
+    scan.tooClose = p95 - p50 < 40 && p50 > 150;
+    if (p95 - p50 < 40) return null;
+    const bright = (p50 + p95) / 2;
+
+    const label = new Int32Array(n);
+    let bestBox = null;
+    let bestCount = 0;
+    const stack = [];
+    let next = 0;
+    for (let start = 0; start < n; start++) {
+      if (label[start] || gray[start] < bright) continue;
+      next++;
+      label[start] = next;
+      stack.push(start);
+      let count = 0;
+      let x0 = W, y0 = H, x1 = -1, y1 = -1;
+      while (stack.length) {
+        const p = stack.pop();
+        count++;
+        const x = p % W;
+        const y = (p / W) | 0;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+        const nb = [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, y > 0 ? p - W : -1, y < H - 1 ? p + W : -1];
+        for (let j = 0; j < 4; j++) {
+          const q = nb[j];
+          if (q >= 0 && !label[q] && gray[q] >= bright) {
+            label[q] = next;
+            stack.push(q);
+          }
+        }
+      }
+      const bw = x1 - x0 + 1;
+      const bh = y1 - y0 + 1;
+      // Os dígitos são buracos dentro do quadro, então a mancha não é 100%
+      // cheia; a margem da figurinha (um anel) fica bem abaixo disso.
+      const fill = count / (bw * bh);
+      const aspect = bw / bh;
+      if (count < n * 0.02 || fill < 0.55 || aspect < 0.8 || aspect > 2.6) continue;
+      if (bw >= W - 2 && bh >= H - 2) continue; // é a área inteira, não um quadro
+      if (count > bestCount) {
+        bestCount = count;
+        bestBox = { x: x0, y: y0, w: bw, h: bh };
+      }
+    }
+    if (!bestBox) return null;
+    return {
+      x: area.x + bestBox.x / k,
+      y: area.y + bestBox.y / k,
+      w: bestBox.w / k,
+      h: bestBox.h / k,
+    };
+  }
+
+  // Deixa só os dígitos: preto-e-branco (o número é sempre escuro no quadro
+  // branco), apaga o que encosta na borda do recorte, recorta justo e
+  // redimensiona pra uma altura fixa com margem branca. null = nada de texto.
+  function isolateDigits(ctx, W, H, out) {
+    const img = ctx.getImageData(0, 0, W, H);
+    const px = img.data;
+    const n = W * H;
+    const gray = toGray(px, n);
+    const threshold = otsuThreshold(gray);
+    const ink = new Uint8Array(n);
     for (let i = 0; i < n; i++) ink[i] = gray[i] <= threshold ? 1 : 0;
 
-    // Apaga toda mancha que encosta na borda do recorte.
     const stack = [];
     for (let x = 0; x < W; x++) stack.push(x, (H - 1) * W + x);
     for (let y = 0; y < H; y++) stack.push(y * W, y * W + W - 1);
@@ -2115,8 +2470,6 @@
     const bh = y1 - y0 + 1;
     if (x1 < 0 || bh < 12) return null;
 
-    // Pinta a tinta isolada de volta no próprio canvas de trabalho e copia o
-    // retângulo do número, na altura fixa, com margem branca.
     for (let i = 0; i < n; i++) {
       const v = ink[i] ? 0 : 255;
       px[i * 4] = v;
@@ -2139,12 +2492,32 @@
 
   // Leitura válida = só 1 a 3 dígitos, confiança boa e número que existe no
   // álbum. Devolve a chave da figurinha ou null.
-  function parseRead(data) {
-    const text = (data && data.text ? data.text : '').replace(/\s+/g, '');
+  function parseRead(text, confidence, boxFound) {
     if (!/^\d{1,3}$/.test(text)) return null;
-    if (!(data.confidence >= SCAN_MIN_CONF)) return null;
+    if (!(confidence >= (boxFound ? SCAN_MIN_CONF_BOX : SCAN_MIN_CONF))) return null;
     const key = String(parseInt(text, 10));
     return ALL_STICKERS[key] ? key : null;
+  }
+
+  function showScanDebug(canvas, text) {
+    if (!scan.debug) return;
+    const dc = document.getElementById('scanDebugCanvas');
+    const dctx = dc.getContext('2d');
+    dctx.fillStyle = '#fff';
+    dctx.fillRect(0, 0, dc.width, dc.height);
+    if (canvas) {
+      const k = Math.min(dc.width / canvas.width, dc.height / canvas.height);
+      const w = canvas.width * k;
+      const h = canvas.height * k;
+      dctx.drawImage(canvas, (dc.width - w) / 2, (dc.height - h) / 2, w, h);
+    }
+    document.getElementById('scanDebugText').textContent = text;
+  }
+
+  function toggleScanDebug() {
+    scan.debug = !scan.debug;
+    document.getElementById('scanDebug').classList.toggle('hidden', !scan.debug);
+    document.getElementById('scanDebugBtn').setAttribute('aria-pressed', String(scan.debug));
   }
 
   function handleRead(key) {
@@ -2162,7 +2535,7 @@
       scan.lastSeenAt = now;
       scan.candidate = null;
       scan.candidateHits = 0;
-      setScanStatus(`Já contei a ${ALL_STICKERS[key].label}. Tire da frente pra contar outra igual.`);
+      setScanStatus(`Já li a ${ALL_STICKERS[key].label}. Tire da frente pra ler outra igual.`);
       return;
     }
     if (key === scan.candidate) scan.candidateHits++;
@@ -2182,32 +2555,43 @@
   }
 
   function registerScanHit(key) {
-    const before = getCount(key);
-    addOne(key);
-    const isNew = before === 0;
-    if (isNew) scan.newCount++;
-    else scan.dupeCount++;
-    scan.history.unshift({ key, isNew });
-    if (scan.history.length > SCAN_HISTORY_MAX) scan.history.length = SCAN_HISTORY_MAX;
-    showScanResult(key, isNew, before + 1);
-    scanFeedback(isNew);
+    const have = getCount(key);
+    let result;
+    if (scan.mode === 'troca') {
+      result = have === 0 ? 'preciso' : 'tenho';
+      if (result === 'preciso' && !scan.need.includes(key)) scan.need.push(key);
+    } else {
+      addOne(key);
+      afterChange([key]);
+      result = have === 0 ? 'nova' : 'repetida';
+    }
+    logScan(key, result);
+    showScanResult(key, result, scan.mode === 'troca' ? have : have + 1);
+    scanFeedback(result);
     renderScanSession();
   }
 
-  function showScanResult(key, isNew, total) {
+  const SCAN_RESULT_TEXT = {
+    nova: { tag: 'NOVA!', sub: () => 'Vai pro álbum' },
+    repetida: { tag: 'REPETIDA', sub: (n) => `Agora você tem ${n} (${n - 1} pra troca)` },
+    preciso: { tag: 'PRECISO!', sub: () => 'Você não tem — pede essa' },
+    tenho: { tag: 'JÁ TENHO', sub: (n) => `Você tem ${n}` },
+  };
+
+  function showScanResult(key, result, n) {
     const meta = ALL_STICKERS[key];
     const el = document.getElementById('scanResult');
     el.textContent = '';
-    el.className = 'scan-result ' + (isNew ? 'is-new' : 'is-dupe');
+    el.className = 'scan-result is-' + result;
     const tag = document.createElement('div');
     tag.className = 'scan-result-tag';
-    tag.textContent = isNew ? 'NOVA!' : 'REPETIDA';
+    tag.textContent = SCAN_RESULT_TEXT[result].tag;
     const line = document.createElement('div');
     line.className = 'scan-result-line';
     line.textContent = `${meta.label}${meta.isShield ? ' (escudo)' : ''} · ${meta.teamName}`;
     const sub = document.createElement('div');
     sub.className = 'scan-result-sub';
-    sub.textContent = isNew ? 'Vai pro álbum' : `Agora você tem ${total} (${total - 1} pra troca)`;
+    sub.textContent = SCAN_RESULT_TEXT[result].sub(n);
     el.append(tag, line, sub);
     void el.offsetWidth; // reinicia a animação mesmo se o banner já estava visível
     el.classList.add('pop');
@@ -2216,11 +2600,12 @@
     setScanStatus('Próxima!');
   }
 
-  function scanFeedback(isNew) {
-    if (navigator.vibrate) navigator.vibrate(isNew ? [60] : [40, 70, 40]);
+  function scanFeedback(result) {
+    const good = result === 'nova' || result === 'preciso';
+    if (navigator.vibrate) navigator.vibrate(good ? [60] : [40, 70, 40]);
     const ac = scan.audio;
     if (!ac) return;
-    const tones = isNew ? [[880, 0], [1320, 0.11]] : [[392, 0], [392, 0.16]];
+    const tones = good ? [[880, 0], [1320, 0.11]] : [[392, 0], [392, 0.16]];
     tones.forEach(([freq, at]) => {
       const osc = ac.createOscillator();
       const gain = ac.createGain();
@@ -2236,46 +2621,131 @@
     });
   }
 
+  // ---- Placar da sessão, faixa "preciso de" e histórico ----
+
+  const SCAN_TAG_LABEL = { nova: 'nova', repetida: 'repetida', preciso: 'preciso', tenho: 'já tenho' };
+
+  function stickerLabel(key) {
+    return ALL_STICKERS[key] ? ALL_STICKERS[key].label : key;
+  }
+
   function renderScanSession() {
+    const session = getScanLog().filter((e) => e.at >= scan.sessionStart && !e.undone);
+    const count = (r) => session.filter((e) => e.result === r).length;
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const tally = document.getElementById('scanTally');
-    const total = scan.newCount + scan.dupeCount;
-    tally.textContent = total === 0
-      ? 'Aponte a câmera para o verso da figurinha.'
-      : `${scan.newCount} nova${scan.newCount === 1 ? '' : 's'} · ${scan.dupeCount} repetida${scan.dupeCount === 1 ? '' : 's'}`;
-    document.getElementById('scanUndoBtn').disabled = scan.history.length === 0;
-    const hist = document.getElementById('scanHistory');
-    hist.textContent = '';
-    scan.history.forEach((h) => {
-      const chip = document.createElement('span');
-      chip.className = 'scan-chip ' + (h.isNew ? 'is-new' : 'is-dupe');
-      chip.textContent = `${ALL_STICKERS[h.key] ? ALL_STICKERS[h.key].label : h.key} ${h.isNew ? 'nova' : 'rep.'}`;
-      hist.appendChild(chip);
+    if (session.length === 0) {
+      tally.textContent = scan.mode === 'troca'
+        ? 'Modo troca: passe as figurinhas do amigo pra ver quais você precisa.'
+        : 'Aponte a câmera para o verso da figurinha.';
+    } else if (scan.mode === 'troca') {
+      tally.textContent = `${plural(count('preciso'), 'que você precisa', 'que você precisa')} · ${plural(count('tenho'), 'que já tem', 'que já tem')}`;
+    } else {
+      tally.textContent = `${plural(count('nova'), 'nova', 'novas')} · ${plural(count('repetida'), 'repetida', 'repetidas')}`;
+    }
+
+    const needBox = document.getElementById('scanNeed');
+    const showNeed = scan.mode === 'troca' && scan.need.length > 0;
+    needBox.classList.toggle('hidden', !showNeed);
+    if (showNeed) {
+      document.getElementById('scanNeedText').textContent =
+        `Preciso de (${scan.need.length}): ` + scan.need.map(stickerLabel).join(', ');
+    }
+    renderScanLog();
+  }
+
+  function renderScanLog() {
+    const list = document.getElementById('scanLog');
+    list.textContent = '';
+    const log = getScanLog();
+    if (log.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'scan-log-empty';
+      empty.textContent = 'Nenhuma leitura ainda.';
+      list.appendChild(empty);
+      return;
+    }
+    // Só a leitura mais recente (não desfeita) de cada figurinha no modo
+    // coleção pode ser desfeita — desfazer uma antiga bagunçaria a contagem.
+    const undoable = new Set();
+    const seen = new Set();
+    log.forEach((e, i) => {
+      if (e.mode !== 'colecao' || e.undone || seen.has(e.key)) return;
+      seen.add(e.key);
+      undoable.add(i);
+    });
+    log.forEach((e, i) => {
+      const li = document.createElement('li');
+      li.className = 'scan-log-row' + (e.undone ? ' is-undone' : '');
+      const time = document.createElement('span');
+      time.className = 'scan-log-time';
+      time.textContent = new Date(e.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const what = document.createElement('span');
+      what.className = 'scan-log-what';
+      const meta = ALL_STICKERS[e.key];
+      what.textContent = `${stickerLabel(e.key)}${meta ? ' · ' + meta.teamName : ''}`;
+      const tag = document.createElement('span');
+      tag.className = 'scan-log-tag is-' + e.result;
+      tag.textContent = e.undone ? 'desfeita' : SCAN_TAG_LABEL[e.result] || e.result;
+      li.append(time, what, tag);
+      if (undoable.has(i)) {
+        const btn = document.createElement('button');
+        btn.className = 'scan-log-undo';
+        btn.textContent = 'Desfazer';
+        btn.setAttribute('aria-label', `Desfazer leitura da ${stickerLabel(e.key)}`);
+        btn.addEventListener('click', () => undoScanEntry(i));
+        li.appendChild(btn);
+      }
+      list.appendChild(li);
     });
   }
 
-  function undoLastScan() {
-    const last = scan.history.shift();
-    if (!last) return;
-    removeOne(last.key);
-    if (last.isNew) scan.newCount--;
-    else scan.dupeCount--;
-    // `lastCounted` continua o mesmo: se foi leitura errada com a figurinha
-    // ainda na frente, ela não deve contar de novo sozinha.
+  function undoScanEntry(index) {
+    const e = getScanLog()[index];
+    if (!e || e.undone || e.mode !== 'colecao') return;
+    removeOne(e.key);
+    afterChange([e.key]);
+    e.undone = true;
+    saveScanLog();
+    // Se foi leitura errada com a figurinha ainda na frente, ela não deve
+    // contar de novo sozinha: `lastCounted` continua como está.
     document.getElementById('scanResult').classList.add('hidden');
     renderScanSession();
-    showToast(`Desfeito: ${ALL_STICKERS[last.key] ? ALL_STICKERS[last.key].label : last.key}`);
+    showToast(`Desfeito: ${stickerLabel(e.key)}`);
   }
 
-  function submitManualScan(ev) {
-    ev.preventDefault();
-    const input = document.getElementById('scanManualInput');
-    const tokens = parseTokens(input.value, false).filter((t) => t.exists);
-    if (tokens.length === 0) {
-      showToast('Não achei essa figurinha no álbum.');
+  function clearScanLog() {
+    const btn = document.getElementById('scanLogClearBtn');
+    if (!scan.clearArmed) {
+      scan.clearArmed = true;
+      btn.textContent = 'Toque de novo pra limpar';
+      setTimeout(() => {
+        scan.clearArmed = false;
+        btn.textContent = 'Limpar';
+      }, 3000);
       return;
     }
-    tokens.forEach((t) => registerScanHit(t.key));
-    input.value = '';
+    scan.clearArmed = false;
+    btn.textContent = 'Limpar';
+    scanLog = [];
+    saveScanLog();
+    renderScanSession();
+  }
+
+  function copyScanNeed() {
+    if (scan.need.length === 0) return;
+    copyText(scan.need.map(stickerLabel).join(', '), 'Lista do que você precisa copiada!');
+  }
+
+  function receiveScanNeed() {
+    const keys = scan.need.slice();
+    if (keys.length === 0) return;
+    withUndo(`${keys.length} marcada${keys.length === 1 ? '' : 's'} como recebida${keys.length === 1 ? '' : 's'}.`, () => {
+      keys.forEach((key) => addOne(key));
+      afterChange(keys);
+    });
+    scan.need = [];
+    renderScanSession();
   }
 
   // Câmera desligada quando o app vai pro fundo; volta ao reabrir.
@@ -2347,7 +2817,7 @@
   }
 
   function anyLayerOpen() {
-    return ['listPickerOverlay', 'drawerOverlay', 'importOverlay', 'myListsOverlay', 'scanOverlay'].some(isOpen);
+    return ['listPickerOverlay', 'drawerOverlay', 'importOverlay', 'myListsOverlay', 'scanOverlay', 'missingOverlay'].some(isOpen);
   }
 
   // Fecha só a camada de cima (o seletor de lista pode estar sobre as outras).
@@ -2357,6 +2827,7 @@
     else if (isOpen('importOverlay')) closeImport();
     else if (isOpen('myListsOverlay')) closeMyLists();
     else if (isOpen('scanOverlay')) closeScanner();
+    else if (isOpen('missingOverlay')) closeMissingList();
   }
 
   // Enquanto houver drawer/modal aberto existe UMA entrada extra no histórico,
@@ -2405,6 +2876,7 @@
     if (isOpen('importOverlay')) return document.querySelector('#importOverlay .modal');
     if (isOpen('myListsOverlay')) return document.querySelector('#myListsOverlay .modal');
     if (isOpen('scanOverlay')) return document.querySelector('#scanOverlay .scan-panel');
+    if (isOpen('missingOverlay')) return document.querySelector('#missingOverlay .modal');
     return null;
   }
 
@@ -2574,12 +3046,26 @@
 
     document.getElementById('themeToggleBtn').addEventListener('click', toggleTheme);
 
+    document.getElementById('missingListBtn').addEventListener('click', openMissingList);
+    document.getElementById('closeMissingBtn').addEventListener('click', closeMissingList);
+    document.getElementById('missingCopyBtn').addEventListener('click', () => copyText(buildMissingText(), 'Lista de faltantes copiada!'));
+    document.getElementById('missingShareBtn').addEventListener('click', () => shareText(buildMissingText()));
+    document.getElementById('missingPrintBtn').addEventListener('click', printMissingList);
+    document.getElementById('missingOverlay').addEventListener('click', (ev) => {
+      if (ev.target.id === 'missingOverlay') closeMissingList();
+    });
     document.getElementById('scanOpenBtn').addEventListener('click', openScanner);
     document.getElementById('scanDrawerBtn').addEventListener('click', openScanner);
     document.getElementById('closeScanBtn').addEventListener('click', closeScanner);
     document.getElementById('scanTorchBtn').addEventListener('click', toggleTorch);
-    document.getElementById('scanUndoBtn').addEventListener('click', undoLastScan);
-    document.getElementById('scanManualForm').addEventListener('submit', submitManualScan);
+    document.getElementById('scanZoomBtn').addEventListener('click', toggleZoom);
+    document.getElementById('scanDebugBtn').addEventListener('click', toggleScanDebug);
+    document.getElementById('scanLogClearBtn').addEventListener('click', clearScanLog);
+    document.getElementById('scanNeedCopyBtn').addEventListener('click', copyScanNeed);
+    document.getElementById('scanNeedReceiveBtn').addEventListener('click', receiveScanNeed);
+    document.querySelectorAll('#scanOverlay [data-scan-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => setScanMode(btn.dataset.scanMode));
+    });
 
     document.getElementById('exportJsonBtn').addEventListener('click', exportData);
     document.getElementById('importJsonBtn').addEventListener('click', () => document.getElementById('importJsonFile').click());
