@@ -1991,6 +1991,7 @@
   const SCAN_SUGGEST_AFTER_MS = 900; // sem leitura firme por esse tempo: mostra palpites
   const SCAN_SUGGEST_WINDOW_MS = 4000; // leituras recentes que entram nos palpites
   const SCAN_SUGGEST_MAX = 6;
+  const SCAN_SUGGEST_SWAP = 1.5; // novo palpite só substitui se tiver 1,5x a força do pior
   const SCAN_FIX_MS = 6000; // quanto tempo fica o "Não é essa?" depois de marcar sozinho
   const SCAN_GONE_MS = 1000; // sem nada na mira por esse tempo = figurinha saiu
   const SCAN_PREFIXES = ['CB', 'M', 'E'];
@@ -2021,7 +2022,7 @@
     guesses: [], // [{ at, list: [[key, peso], ...] }] das leituras recentes
     viewStart: 0, // quando apareceu algo na mira (0 = nada)
     lastShotAt: 0,
-    suggestShown: '',
+    suggestSlots: [], // palpites na tela, na ordem dos botões
     seenOther: new Set(), // figurinhas lidas desde que esta apareceu na mira
     fix: null, // { key } enquanto mostra "Não é essa?"
     fixTimer: null,
@@ -2654,58 +2655,98 @@
     scan.viewStart = 0;
     scan.seenOther = new Set();
     if (scan.fix) return;
-    scan.suggestShown = '';
+    scan.suggestSlots = [];
     const el = document.getElementById('scanSuggest');
     if (el) el.classList.add('hidden');
   }
 
-  function guessScores() {
+  function guessScoreMap() {
     const scores = new Map();
     scan.guesses.forEach((g) => g.list.forEach(([key, w]) => scores.set(key, (scores.get(key) || 0) + w)));
-    return [...scores].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+    return scores;
+  }
+
+  function guessScores() {
+    return [...guessScoreMap()].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+  }
+
+  function suggestBtn(key) {
+    const meta = ALL_STICKERS[key];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'scan-suggest-btn';
+    btn.dataset.key = key;
+    const b = document.createElement('b');
+    b.textContent = meta.label;
+    const span = document.createElement('span');
+    span.textContent = meta.isShield ? 'Escudo · ' + meta.teamName : meta.teamName;
+    btn.append(b, span);
+    btn.setAttribute('aria-label', `${meta.label}, ${span.textContent}`);
+    return btn;
   }
 
   function fillSuggest(title, keys) {
     document.getElementById('scanSuggestTitle').textContent = title;
     const list = document.getElementById('scanSuggestList');
     list.textContent = '';
-    keys.forEach((key) => {
-      const meta = ALL_STICKERS[key];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'scan-suggest-btn';
-      btn.dataset.key = key;
-      const b = document.createElement('b');
-      b.textContent = meta.label;
-      const span = document.createElement('span');
-      span.textContent = meta.isShield ? 'Escudo · ' + meta.teamName : meta.teamName;
-      btn.append(b, span);
-      btn.setAttribute('aria-label', `${meta.label}, ${span.textContent}`);
-      list.appendChild(btn);
-    });
+    keys.forEach((key) => list.appendChild(suggestBtn(key)));
+    scan.suggestSlots = keys.slice();
     document.getElementById('scanSuggest').classList.remove('hidden');
+  }
+
+  // Os palpites ficam PARADOS no lugar: um novo só entra se for bem mais
+  // provável (SCAN_SUGGEST_SWAP) que o pior da tela, e ocupa a vaga dele.
+  // Nada é reordenado — assim o botão não foge do dedo.
+  function updateSlots(scores) {
+    const slots = scan.suggestSlots.slice();
+    const score = (k) => scores.get(k) || 0;
+    const ranked = [...scores].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    ranked.forEach((k) => {
+      if (slots.includes(k)) return;
+      if (slots.length < SCAN_SUGGEST_MAX) {
+        slots.push(k);
+        return;
+      }
+      let worst = 0;
+      for (let i = 1; i < slots.length; i++) if (score(slots[i]) < score(slots[worst])) worst = i;
+      if (score(k) > score(slots[worst]) * SCAN_SUGGEST_SWAP + 0.05) slots[worst] = k;
+    });
+    return slots;
   }
 
   function renderSuggest(now) {
     if (scan.fix) return; // a faixa "Não é essa?" fica parada até sumir
     const el = document.getElementById('scanSuggest');
-    const top = guessScores().slice(0, SCAN_SUGGEST_MAX);
+    const scores = guessScoreMap();
+    let top = null;
+    scores.forEach((w, k) => { if (!top || w > scores.get(top)) top = k; });
     // Só aparece depois de um tempo sem leitura firme, com pelo menos duas
     // leituras aproveitáveis, e se a mais provável não é a que acabou de ser
     // contada (a figurinha contada continua parada na frente).
-    const show = top.length > 0
+    const showing = !el.classList.contains('hidden');
+    const show = top !== null
       && now - scan.viewStart >= SCAN_SUGGEST_AFTER_MS
       && scan.guesses.length >= 2
-      && top[0] !== scan.lastCounted;
+      && (showing || top !== scan.lastCounted);
     if (!show) {
       el.classList.add('hidden');
-      scan.suggestShown = '';
+      scan.suggestSlots = [];
       return;
     }
-    const sig = top.join('|');
-    if (sig === scan.suggestShown) return; // não redesenha embaixo do dedo
-    scan.suggestShown = sig;
-    fillSuggest('Não consegui ter certeza. É qual?', top);
+    if (!showing) {
+      fillSuggest('Não consegui ter certeza. É qual?', updateSlots(scores));
+      return;
+    }
+    // Já na tela: troca só o botão da vaga que mudou.
+    const slots = updateSlots(scores);
+    const list = document.getElementById('scanSuggestList');
+    slots.forEach((k, i) => {
+      if (scan.suggestSlots[i] === k) return;
+      const old = list.children[i];
+      if (old) old.replaceWith(suggestBtn(k));
+      else list.appendChild(suggestBtn(k));
+    });
+    scan.suggestSlots = slots;
   }
 
   // Depois de marcar sozinho, oferece os parecidos por alguns segundos: se o
@@ -2718,7 +2759,7 @@
     clearTimeout(scan.fixTimer);
     if (alts.length === 0) return;
     scan.fix = { key };
-    scan.suggestShown = '';
+    scan.suggestSlots = [];
     fillSuggest(`Marquei ${ALL_STICKERS[key].label}. Não é essa? Toque na certa:`, alts.slice(0, SCAN_SUGGEST_MAX));
     scan.fixTimer = setTimeout(endFix, SCAN_FIX_MS);
   }
@@ -2726,7 +2767,7 @@
   function endFix() {
     clearTimeout(scan.fixTimer);
     scan.fix = null;
-    scan.suggestShown = '';
+    scan.suggestSlots = [];
     document.getElementById('scanSuggest').classList.add('hidden');
   }
 
