@@ -1114,6 +1114,35 @@ body.scan-open { overflow: hidden; }
 .scan-debug.hidden { display: none; }
 .scan-debug canvas { width: 160px; height: 80px; background: #fff; border-radius: 4px; }
 
+.scan-suggest {
+  background: var(--dupe-dim);
+  border: 1px solid var(--dupe);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.scan-suggest.hidden { display: none; }
+.scan-suggest-title { font-size: 0.82rem; font-weight: 600; }
+.scan-suggest-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.scan-suggest-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px;
+  min-height: 48px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.scan-suggest-btn b { font-size: 1.05rem; }
+.scan-suggest-btn span { font-size: 0.68rem; opacity: 0.8; text-align: center; line-height: 1.15; }
+.scan-suggest-btn:active { transform: scale(0.97); }
 .scan-session { display: flex; flex-direction: column; gap: 6px; }
 .scan-tally { font-size: 0.88rem; font-weight: 600; }
 .scan-need {

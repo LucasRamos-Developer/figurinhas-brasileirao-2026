@@ -1963,6 +1963,10 @@
   // mesma figurinha parada não conta de novo até sair da frente por
   // SCAN_REARM_MS (ou outro número ser contado).
   //
+  // Lê número solto (jogador) ou com prefixo: CB (especiais), M (mascotes)
+  // e E (escudos). Se a leitura não firma em SCAN_SUGGEST_AFTER_MS, mostra
+  // botões com os palpites mais prováveis pra tocar no certo.
+  //
   // Modos: "coleção" soma no álbum (NOVA/REPETIDA); "troca" só confere se você
   // precisa (PRECISO/JÁ TENHO) — pra olhar o monte do amigo sem mexer em nada.
 
@@ -1978,6 +1982,11 @@
   const SCAN_LOG_KEY = 'figurinhas-brasileirao-2026-scanlog';
   const SCAN_MODE_KEY = 'figurinhas-brasileirao-2026-scanmode';
   const SCAN_LOG_MAX = 300;
+  const SCAN_SUGGEST_AFTER_MS = 1500; // sem leitura firme por esse tempo: mostra palpites
+  const SCAN_SUGGEST_WINDOW_MS = 4000; // leituras recentes que entram nos palpites
+  const SCAN_SUGGEST_MAX = 4;
+  const SCAN_GONE_MS = 1000; // sem nada na mira por esse tempo = figurinha saiu
+  const SCAN_PREFIXES = ['CB', 'M', 'E'];
 
   let ocrWorkerPromise = null;
   const scan = {
@@ -2002,6 +2011,10 @@
     debug: false,
     tooClose: false,
     clearArmed: false,
+    guesses: [], // [{ at, list: [[key, peso], ...] }] das leituras recentes
+    viewStart: 0, // quando apareceu algo na mira (0 = nada)
+    lastShotAt: 0,
+    suggestShown: '',
   };
 
   // ---- Histórico persistente ----
@@ -2052,7 +2065,7 @@
       ocrWorkerPromise = (window.Tesseract ? Promise.resolve() : loadScript(OCR_SRC))
         .then(() => window.Tesseract.createWorker('eng', 1))
         .then((worker) => worker.setParameters({
-          tessedit_char_whitelist: '0123456789',
+          tessedit_char_whitelist: '0123456789' + [...new Set(SCAN_PREFIXES.join(''))].join(''),
           tessedit_pageseg_mode: '7', // uma linha só
           user_defined_dpi: '300',
         }).then(() => worker))
@@ -2199,6 +2212,7 @@
     scan.candidate = null;
     scan.candidateHits = 0;
     scan.lastCounted = null;
+    clearSuggest();
     scan.sessionStart = Date.now();
     scan.need = [];
     let savedMode = 'colecao';
@@ -2221,6 +2235,7 @@
     scan.active = false;
     stopCamera();
     clearTimeout(scan.resultTimer);
+    clearSuggest();
     document.getElementById('scanOverlay').classList.add('hidden');
     document.body.classList.remove('scan-open');
     syncHistory();
@@ -2244,6 +2259,7 @@
         const shot = grabNumber(video);
         if (!shot) {
           showScanDebug(null, scan.tooClose ? 'perto demais' : 'sem número na mira');
+          noteNothing();
           handleRead(null);
           if (scan.tooClose && !scan.lastCounted) setScanStatus('Afaste um pouco a figurinha');
         } else {
@@ -2253,7 +2269,11 @@
           if (!scan.lastCounted && document.getElementById('scanStatus').textContent.startsWith('Afaste')) {
             setScanStatus('Procurando número…');
           }
-          if (scan.active) handleRead(parseRead(text, data.confidence, shot.boxFound));
+          if (scan.active) {
+            const key = parseRead(text, data.confidence, shot.boxFound);
+            handleRead(key);
+            noteGuesses(text, data.confidence);
+          }
         }
       } catch (e) {
         console.warn('Falha numa leitura do scanner.', e);
@@ -2490,13 +2510,129 @@
     return out;
   }
 
-  // Leitura válida = só 1 a 3 dígitos, confiança boa e número que existe no
-  // álbum. Devolve a chave da figurinha ou null.
-  function parseRead(text, confidence, boxFound) {
-    if (!/^\d{1,3}$/.test(text)) return null;
-    if (!(confidence >= (boxFound ? SCAN_MIN_CONF_BOX : SCAN_MIN_CONF))) return null;
-    const key = String(parseInt(text, 10));
+  // Chave da figurinha pra prefixo ('' / CB / M / E) + número, se existir no
+  // álbum (CB2, M6, E5, 45). Cards usam chave "card:…", então não colidem.
+  function scanKey(prefix, num) {
+    const key = (prefix || '') + parseInt(num, 10);
     return ALL_STICKERS[key] ? key : null;
+  }
+
+  // Leitura válida = número de 1 a 3 dígitos, com ou sem prefixo exato,
+  // confiança boa e figurinha que existe no álbum. Devolve a chave ou null.
+  function parseRead(text, confidence, boxFound) {
+    const m = /^(CB|M|E)?(\d{1,3})$/.exec(text);
+    if (!m) return null;
+    if (!(confidence >= (boxFound ? SCAN_MIN_CONF_BOX : SCAN_MIN_CONF))) return null;
+    return scanKey(m[1], m[2]);
+  }
+
+  // ---- Palpites quando a leitura não firma ----
+  //
+  // Cada leitura (mesmo de confiança baixa) gera chaves possíveis com peso:
+  // a leitura literal pesa mais; trocas comuns do OCR (C/B lidos como 8 ou
+  // 0, prefixo perdido, lixo antes do número) pesam menos. Os pesos das
+  // leituras recentes se somam e os mais fortes viram botões.
+
+  const SCAN_PREFIX_FIX = { C: 'CB', B: 'CB', C8: 'CB', '0B': 'CB', '08': 'CB', CC: 'CB', BB: 'CB', CBB: 'CB', CCB: 'CB', MM: 'M', EE: 'E' };
+
+  function guessKeys(text) {
+    const t = text.toUpperCase().replace(/[^0-9A-Z]/g, '');
+    const m = /^([A-Z0-9]*?)(\d{1,3})$/.exec(t);
+    if (!m) return [];
+    const prefix = m[1];
+    const digits = m[2];
+    const out = new Map();
+    const add = (key, w) => {
+      if (key && !(out.get(key) >= w)) out.set(key, w);
+    };
+    if (prefix === '' || SCAN_PREFIXES.includes(prefix)) add(scanKey(prefix, digits), 1);
+    if (SCAN_PREFIX_FIX[prefix]) add(scanKey(SCAN_PREFIX_FIX[prefix], digits), 0.6);
+    add(scanKey('', digits), 0.3); // o prefixo era sujeira
+    if ((prefix === 'C' || prefix === '0') && digits.length >= 2 && digits[0] === '8') {
+      add(scanKey('CB', digits.slice(1)), 0.6); // "C" + "B" lido como 8
+    }
+    if (prefix === '' && digits.length >= 2) {
+      const rest = digits.slice(1);
+      if (digits[0] === '8') add(scanKey('CB', rest), 0.4); // "B" lido como 8
+      if (digits[0] === '3') add(scanKey('E', rest), 0.25); // "E" lido como 3
+      if (digits.startsWith('08') && digits.length >= 3) add(scanKey('CB', digits.slice(2)), 0.5);
+    }
+    if (prefix === '') SCAN_PREFIXES.forEach((p) => add(scanKey(p, digits), 0.15)); // prefixo sumiu
+    return [...out];
+  }
+
+  function noteGuesses(text, confidence) {
+    const now = Date.now();
+    if (!scan.viewStart) scan.viewStart = now;
+    scan.lastShotAt = now;
+    const k = Math.max(0.2, Math.min(1, (confidence || 0) / 100));
+    const list = guessKeys(text).map(([key, w]) => [key, w * k]);
+    if (list.length) scan.guesses.push({ at: now, list });
+    scan.guesses = scan.guesses.filter((g) => now - g.at <= SCAN_SUGGEST_WINDOW_MS);
+    renderSuggest(now);
+  }
+
+  function noteNothing() {
+    if (scan.viewStart && Date.now() - scan.lastShotAt > SCAN_GONE_MS) clearSuggest();
+  }
+
+  // Recomeça a contagem de "está demorando" (figurinha saiu ou foi contada).
+  function clearSuggest() {
+    scan.guesses = [];
+    scan.viewStart = 0;
+    scan.suggestShown = '';
+    const el = document.getElementById('scanSuggest');
+    if (el) el.classList.add('hidden');
+  }
+
+  function renderSuggest(now) {
+    const el = document.getElementById('scanSuggest');
+    const scores = new Map();
+    scan.guesses.forEach((g) => g.list.forEach(([key, w]) => scores.set(key, (scores.get(key) || 0) + w)));
+    const top = [...scores].sort((a, b) => b[1] - a[1]).slice(0, SCAN_SUGGEST_MAX).map(([key]) => key);
+    // Só aparece depois de um tempo sem leitura firme, com pelo menos duas
+    // leituras aproveitáveis, e se a mais provável não é a que acabou de ser
+    // contada (a figurinha contada continua parada na frente).
+    const show = top.length > 0
+      && now - scan.viewStart >= SCAN_SUGGEST_AFTER_MS
+      && scan.guesses.length >= 2
+      && top[0] !== scan.lastCounted;
+    if (!show) {
+      el.classList.add('hidden');
+      scan.suggestShown = '';
+      return;
+    }
+    const sig = top.join('|');
+    el.classList.remove('hidden');
+    if (sig === scan.suggestShown) return; // não redesenha embaixo do dedo
+    scan.suggestShown = sig;
+    const list = document.getElementById('scanSuggestList');
+    list.textContent = '';
+    top.forEach((key) => {
+      const meta = ALL_STICKERS[key];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'scan-suggest-btn';
+      btn.dataset.key = key;
+      const b = document.createElement('b');
+      b.textContent = meta.label;
+      const span = document.createElement('span');
+      span.textContent = meta.isShield ? 'Escudo · ' + meta.teamName : meta.teamName;
+      btn.append(b, span);
+      btn.setAttribute('aria-label', `${meta.label}, ${span.textContent}`);
+      list.appendChild(btn);
+    });
+  }
+
+  function pickSuggestion(e) {
+    const btn = e.target.closest('.scan-suggest-btn');
+    if (!btn || !ALL_STICKERS[btn.dataset.key]) return;
+    const key = btn.dataset.key;
+    scan.candidate = null;
+    scan.candidateHits = 0;
+    scan.lastCounted = key;
+    scan.lastSeenAt = Date.now();
+    registerScanHit(key);
   }
 
   function showScanDebug(canvas, text) {
@@ -2555,6 +2691,7 @@
   }
 
   function registerScanHit(key) {
+    clearSuggest();
     const have = getCount(key);
     let result;
     if (scan.mode === 'troca') {
@@ -3060,6 +3197,7 @@
     document.getElementById('scanTorchBtn').addEventListener('click', toggleTorch);
     document.getElementById('scanZoomBtn').addEventListener('click', toggleZoom);
     document.getElementById('scanDebugBtn').addEventListener('click', toggleScanDebug);
+    document.getElementById('scanSuggestList').addEventListener('click', pickSuggestion);
     document.getElementById('scanLogClearBtn').addEventListener('click', clearScanLog);
     document.getElementById('scanNeedCopyBtn').addEventListener('click', copyScanNeed);
     document.getElementById('scanNeedReceiveBtn').addEventListener('click', receiveScanNeed);
