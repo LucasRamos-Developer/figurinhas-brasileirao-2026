@@ -40,6 +40,7 @@
     minus: '<path d="M5 12h14"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
     filter: '<path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/>',
+    keyboard: '<path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/>',
     camera: '<path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/>',
     moon: '<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>',
   };
@@ -2023,6 +2024,9 @@
     seenOther: new Set(), // figurinhas lidas desde que esta apareceu na mira
     fix: null, // { key } enquanto mostra "Não é essa?"
     fixTimer: null,
+    confirmKey: null, // leitura em andamento que dá pra confirmar com um toque
+    typing: false, // campo de digitar aberto: câmera pausada
+    typePrefix: '',
   };
 
   // ---- Histórico persistente ----
@@ -2246,6 +2250,8 @@
     clearTimeout(scan.resultTimer);
     endFix();
     clearSuggest();
+    closeTypeBar();
+    hideConfirm();
     document.getElementById('scanOverlay').classList.add('hidden');
     document.body.classList.remove('scan-open');
     syncHistory();
@@ -2263,7 +2269,8 @@
     scan.timer = null;
     if (!scan.active || !scan.stream) return;
     const video = document.getElementById('scanVideo');
-    if (video.readyState >= 2 && video.videoWidth > 0) {
+    // Digitando: a câmera não lê (nem marca) até fechar o campo.
+    if (!scan.typing && video.readyState >= 2 && video.videoWidth > 0) {
       try {
         const worker = await loadOcr();
         const shot = grabNumber(video);
@@ -2636,6 +2643,7 @@
     // próxima aparecer (pra um toque não desfazer a figurinha errada).
     if (scan.fix) scan.fix.gone = true;
     if (scan.viewStart) clearSuggest();
+    hideConfirm(); // a figurinha saiu da frente
   }
 
   // Recomeça a contagem de "está demorando" (figurinha saiu ou foi contada).
@@ -2737,6 +2745,100 @@
     saveScanLog();
   }
 
+  // ---- Botão "É a 327" (embaixo, perto do dedão) ----
+  //
+  // Enquanto lê ("Lendo 327…"), dá pra confirmar na hora em vez de esperar
+  // as leituras repetidas.
+
+  function showConfirm(key) {
+    if (scan.typing || key === scan.confirmKey) return;
+    scan.confirmKey = key;
+    const meta = ALL_STICKERS[key];
+    const btn = document.getElementById('scanConfirmBtn');
+    btn.textContent = '';
+    const b = document.createElement('span');
+    b.textContent = `É a ${meta.label}`;
+    const small = document.createElement('small');
+    small.textContent = meta.isShield ? 'Escudo · ' + meta.teamName : meta.teamName;
+    btn.append(icon('check'), b, small);
+    btn.setAttribute('aria-label', `Confirmar ${meta.label}, ${small.textContent}`);
+    btn.classList.remove('hidden');
+  }
+
+  function hideConfirm() {
+    scan.confirmKey = null;
+    document.getElementById('scanConfirmBtn').classList.add('hidden');
+  }
+
+  function confirmReading() {
+    const key = scan.confirmKey;
+    if (!key || !ALL_STICKERS[key]) return;
+    scan.candidate = null;
+    scan.candidateHits = 0;
+    scan.lastCounted = key;
+    scan.lastSeenAt = Date.now();
+    registerScanHit(key);
+  }
+
+  // ---- Digitar o número (quando a câmera não consegue ler) ----
+
+  function setTypePrefix(prefix) {
+    scan.typePrefix = prefix;
+    document.querySelectorAll('#scanTypeForm .scan-type-prefix').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.prefix === prefix));
+    });
+    document.getElementById('scanTypeInput').placeholder = prefix ? prefix + '1' : '357';
+  }
+
+  function openTypeBar() {
+    scan.typing = true;
+    hideConfirm();
+    endFix();
+    clearSuggest();
+    document.getElementById('scanTypeForm').classList.remove('hidden');
+    document.getElementById('scanTypeBtn').classList.add('hidden');
+    document.getElementById('scanTypeBtn').setAttribute('aria-expanded', 'true');
+    document.getElementById('scanTypeMsg').textContent = '';
+    setScanStatus('Leitura pausada enquanto você digita');
+    document.getElementById('scanTypeInput').focus();
+  }
+
+  function closeTypeBar() {
+    scan.typing = false;
+    const input = document.getElementById('scanTypeInput');
+    input.value = '';
+    input.blur();
+    setTypePrefix('');
+    document.getElementById('scanTypeForm').classList.add('hidden');
+    const btn = document.getElementById('scanTypeBtn');
+    btn.classList.remove('hidden');
+    btn.setAttribute('aria-expanded', 'false');
+    if (scan.active && scan.stream) setScanStatus('Procurando número…');
+  }
+
+  // Aceita "357", ou com prefixo escolhido nos botões, ou digitado junto
+  // ("CB12", "m3", "e5") quando o teclado deixa.
+  function submitTyped(e) {
+    e.preventDefault();
+    const input = document.getElementById('scanTypeInput');
+    const raw = input.value.toUpperCase().replace(/[^0-9A-Z]/g, '');
+    const m = /^(CB|M|E)?(\d{1,3})$/.exec(raw);
+    const key = m ? scanKey(m[1] || scan.typePrefix || '', m[2]) : null;
+    const msg = document.getElementById('scanTypeMsg');
+    if (!key) {
+      msg.textContent = raw ? `Não existe a figurinha ${(scan.typePrefix || '') + raw}.` : 'Digite o número.';
+      input.select();
+      return;
+    }
+    // A câmera não conta de novo a mesma figurinha se ela ainda estiver na frente.
+    scan.candidate = null;
+    scan.candidateHits = 0;
+    scan.lastCounted = key;
+    scan.lastSeenAt = Date.now();
+    closeTypeBar();
+    registerScanHit(key);
+  }
+
   function pickSuggestion(e) {
     const btn = e.target.closest('.scan-suggest-btn');
     if (!btn || !ALL_STICKERS[btn.dataset.key]) return;
@@ -2798,10 +2900,12 @@
     }
     if (scan.candidateHits < SCAN_STABLE_READS) {
       setScanStatus(`Lendo ${ALL_STICKERS[key].label}…`);
+      showConfirm(key);
       return;
     }
     if (hasConflict(key)) {
       setScanStatus('Não tenho certeza do número. Toque no certo aqui embaixo.');
+      showConfirm(key);
       return;
     }
     scan.candidate = null;
@@ -2814,6 +2918,7 @@
   }
 
   function registerScanHit(key) {
+    hideConfirm();
     endFix();
     clearSuggest();
     const have = getCount(key);
@@ -3322,6 +3427,22 @@
     document.getElementById('scanZoomBtn').addEventListener('click', toggleZoom);
     document.getElementById('scanDebugBtn').addEventListener('click', toggleScanDebug);
     document.getElementById('scanSuggestList').addEventListener('click', pickSuggestion);
+    document.getElementById('scanTypeBtn').addEventListener('click', openTypeBar);
+    document.getElementById('scanConfirmBtn').addEventListener('click', confirmReading);
+    document.getElementById('scanTypeCancel').addEventListener('click', closeTypeBar);
+    document.getElementById('scanTypeForm').addEventListener('submit', submitTyped);
+    document.getElementById('scanTypeForm').addEventListener('click', (e) => {
+      const b = e.target.closest('.scan-type-prefix');
+      if (!b) return;
+      setTypePrefix(b.dataset.prefix);
+      document.getElementById('scanTypeInput').focus();
+    });
+    document.getElementById('scanTypeInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation(); // fecha só o campo, não o scanner
+        closeTypeBar();
+      }
+    });
     document.getElementById('scanLogClearBtn').addEventListener('click', clearScanLog);
     document.getElementById('scanNeedCopyBtn').addEventListener('click', copyScanNeed);
     document.getElementById('scanNeedReceiveBtn').addEventListener('click', receiveScanNeed);

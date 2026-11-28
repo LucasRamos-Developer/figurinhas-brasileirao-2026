@@ -1114,6 +1114,64 @@ body.scan-open { overflow: hidden; }
 .scan-debug.hidden { display: none; }
 .scan-debug canvas { width: 160px; height: 80px; background: #fff; border-radius: 4px; }
 
+.scan-confirm {
+  flex: none;
+  width: 100%;
+  min-height: 64px;
+  border: none;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 1.25rem;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.scan-confirm.hidden { display: none; }
+.scan-confirm:active { transform: scale(0.98); }
+.scan-confirm small { font-size: 0.78rem; font-weight: 600; opacity: 0.85; }
+.scan-type-btn { width: 100%; justify-content: center; }
+.scan-type {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.scan-type.hidden { display: none; }
+.scan-type-prefixes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.scan-type-prefix {
+  min-height: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.scan-type-prefix[aria-pressed="true"] { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
+.scan-type-row { display: flex; gap: 6px; align-items: center; }
+.scan-type-row input {
+  flex: 1;
+  min-width: 0;
+  font-size: 1.3rem;
+  font-weight: 700;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
+.scan-type-msg { font-size: 0.78rem; color: var(--danger); min-height: 1em; }
+.scan-type-msg:empty { display: none; }
 .scan-suggest {
   background: var(--dupe-dim);
   border: 1px solid var(--dupe);

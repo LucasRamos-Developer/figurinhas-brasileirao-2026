@@ -255,6 +255,21 @@
         <span id="scanDebugText">—</span>
       </div>
     </div>
+    <button id="scanTypeBtn" class="btn scan-type-btn" data-icon="keyboard" aria-expanded="false" aria-controls="scanTypeForm"> Digitar número</button>
+    <form id="scanTypeForm" class="scan-type hidden" autocomplete="off">
+      <div class="scan-type-prefixes" role="group" aria-label="Tipo da figurinha">
+        <button type="button" class="scan-type-prefix" data-prefix="" aria-pressed="true">Nº</button>
+        <button type="button" class="scan-type-prefix" data-prefix="CB" aria-pressed="false">CB</button>
+        <button type="button" class="scan-type-prefix" data-prefix="M" aria-pressed="false">M</button>
+        <button type="button" class="scan-type-prefix" data-prefix="E" aria-pressed="false">E</button>
+      </div>
+      <div class="scan-type-row">
+        <input id="scanTypeInput" type="text" inputmode="numeric" pattern="[0-9A-Za-z]*" enterkeyhint="done" maxlength="5" placeholder="357" aria-label="Número da figurinha">
+        <button type="submit" class="btn btn-owned" data-icon="check"> OK</button>
+        <button type="button" id="scanTypeCancel" class="btn-icon" aria-label="Fechar e voltar a ler" data-icon="x"></button>
+      </div>
+      <div id="scanTypeMsg" class="scan-type-msg" aria-live="polite"></div>
+    </form>
     <div id="scanSuggest" class="scan-suggest hidden" role="group" aria-labelledby="scanSuggestTitle">
       <div id="scanSuggestTitle" class="scan-suggest-title">Não consegui ter certeza. É qual?</div>
       <div id="scanSuggestList" class="scan-suggest-list"></div>
@@ -274,6 +289,7 @@
       <button id="scanLogClearBtn" class="btn btn-tiny">Limpar</button>
     </div>
     <ol id="scanLog" class="scan-log" aria-label="Histórico de leituras"></ol>
+    <button id="scanConfirmBtn" class="scan-confirm hidden" type="button"></button>
   </div>
 </div>
 
