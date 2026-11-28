@@ -1972,9 +1972,13 @@
 
   const OCR_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
   const SCAN_INTERVAL_MS = 200;
-  const SCAN_MIN_CONF_BOX = 65; // quadro branco localizado: leitura mais confiável
-  const SCAN_MIN_CONF = 75;
-  const SCAN_STABLE_READS = 2;
+  // Marcar sozinho só com leitura muito firme: errar (ex. 359 no lugar de
+  // 357) é pior que pedir um toque nos palpites.
+  const SCAN_MIN_CONF_BOX = 85; // quadro branco localizado: leitura mais confiável
+  const SCAN_MIN_CONF = 90;
+  const SCAN_MIN_SYMBOL_CONF = 75; // cada dígito também precisa estar firme
+  const SCAN_CONFLICT_CONF = 55; // leitura diferente acima disso = dúvida, não marca sozinho
+  const SCAN_STABLE_READS = 3;
   const SCAN_REARM_MS = 2000;
   const SCAN_DETECT_MAX = 360; // lado maior da imagem usada pra achar o quadro
   const SCAN_CROP_HEIGHT = 160;
@@ -1982,9 +1986,10 @@
   const SCAN_LOG_KEY = 'figurinhas-brasileirao-2026-scanlog';
   const SCAN_MODE_KEY = 'figurinhas-brasileirao-2026-scanmode';
   const SCAN_LOG_MAX = 300;
-  const SCAN_SUGGEST_AFTER_MS = 1500; // sem leitura firme por esse tempo: mostra palpites
+  const SCAN_SUGGEST_AFTER_MS = 900; // sem leitura firme por esse tempo: mostra palpites
   const SCAN_SUGGEST_WINDOW_MS = 4000; // leituras recentes que entram nos palpites
-  const SCAN_SUGGEST_MAX = 4;
+  const SCAN_SUGGEST_MAX = 6;
+  const SCAN_FIX_MS = 6000; // quanto tempo fica o "Não é essa?" depois de marcar sozinho
   const SCAN_GONE_MS = 1000; // sem nada na mira por esse tempo = figurinha saiu
   const SCAN_PREFIXES = ['CB', 'M', 'E'];
 
@@ -2015,6 +2020,9 @@
     viewStart: 0, // quando apareceu algo na mira (0 = nada)
     lastShotAt: 0,
     suggestShown: '',
+    seenOther: new Set(), // figurinhas lidas desde que esta apareceu na mira
+    fix: null, // { key } enquanto mostra "Não é essa?"
+    fixTimer: null,
   };
 
   // ---- Histórico persistente ----
@@ -2212,6 +2220,7 @@
     scan.candidate = null;
     scan.candidateHits = 0;
     scan.lastCounted = null;
+    endFix();
     clearSuggest();
     scan.sessionStart = Date.now();
     scan.need = [];
@@ -2235,6 +2244,7 @@
     scan.active = false;
     stopCamera();
     clearTimeout(scan.resultTimer);
+    endFix();
     clearSuggest();
     document.getElementById('scanOverlay').classList.add('hidden');
     document.body.classList.remove('scan-open');
@@ -2270,9 +2280,8 @@
             setScanStatus('Procurando número…');
           }
           if (scan.active) {
-            const key = parseRead(text, data.confidence, shot.boxFound);
-            handleRead(key);
-            noteGuesses(text, data.confidence);
+            noteGuesses(text, data);
+            handleRead(parseRead(text, data, shot.boxFound));
           }
         }
       } catch (e) {
@@ -2519,11 +2528,31 @@
 
   // Leitura válida = número de 1 a 3 dígitos, com ou sem prefixo exato,
   // confiança boa e figurinha que existe no álbum. Devolve a chave ou null.
-  function parseRead(text, confidence, boxFound) {
+  function literalKey(text) {
     const m = /^(CB|M|E)?(\d{1,3})$/.exec(text);
-    if (!m) return null;
-    if (!(confidence >= (boxFound ? SCAN_MIN_CONF_BOX : SCAN_MIN_CONF))) return null;
-    return scanKey(m[1], m[2]);
+    return m ? scanKey(m[1], m[2]) : null;
+  }
+
+  // Símbolos do Tesseract (com as alternativas de cada um), quando batem
+  // com o texto lido; senão [].
+  function readSymbols(text, data) {
+    const syms = data && Array.isArray(data.symbols) ? data.symbols : [];
+    return syms.map((sy) => sy.text).join('').replace(/\s+/g, '') === text ? syms : [];
+  }
+
+  function parseRead(text, data, boxFound) {
+    const key = literalKey(text);
+    if (!key) return null;
+    if (!((data.confidence || 0) >= (boxFound ? SCAN_MIN_CONF_BOX : SCAN_MIN_CONF))) return null;
+    const syms = readSymbols(text, data);
+    if (syms.some((sy) => !((sy.confidence || 0) >= SCAN_MIN_SYMBOL_CONF))) return null;
+    return key;
+  }
+
+  // Teve leitura de OUTRA figurinha desde que esta apareceu na mira? Então
+  // há dúvida (ex. 357 x 359) e quem decide é você, nos palpites.
+  function hasConflict(key) {
+    return [...scan.seenOther].some((k) => k !== key);
   }
 
   // ---- Palpites quando a leitura não firma ----
@@ -2535,7 +2564,14 @@
 
   const SCAN_PREFIX_FIX = { C: 'CB', B: 'CB', C8: 'CB', '0B': 'CB', '08': 'CB', CC: 'CB', BB: 'CB', CBB: 'CB', CCB: 'CB', MM: 'M', EE: 'E' };
 
-  function guessKeys(text) {
+  // Dígitos que o OCR costuma confundir, do mais pro menos provável.
+  const SCAN_DIGIT_LOOKALIKE = {
+    0: '869', 1: '74', 2: '7', 3: '85', 4: '91',
+    5: '63', 6: '58', 7: '192', 8: '3609', 9: '8704',
+  };
+  const SCAN_LOOKALIKE_W = [0.2, 0.14, 0.1, 0.07];
+
+  function guessKeys(text, syms) {
     const t = text.toUpperCase().replace(/[^0-9A-Z]/g, '');
     const m = /^([A-Z0-9]*?)(\d{1,3})$/.exec(t);
     if (!m) return [];
@@ -2558,57 +2594,73 @@
       if (digits.startsWith('08') && digits.length >= 3) add(scanKey('CB', digits.slice(2)), 0.5);
     }
     if (prefix === '') SCAN_PREFIXES.forEach((p) => add(scanKey(p, digits), 0.15)); // prefixo sumiu
+    // Um dígito trocado por outro parecido (357 lido como 359): usa as
+    // alternativas que o próprio Tesseract considerou e a tabela acima.
+    const okPrefix = prefix === '' || SCAN_PREFIXES.includes(prefix) ? prefix : SCAN_PREFIX_FIX[prefix];
+    if (okPrefix !== undefined) {
+      const symOk = syms && syms.length === t.length;
+      for (let i = 0; i < digits.length; i++) {
+        const swap = (d, w) => {
+          if (d === digits[i] || !/^\d$/.test(d)) return;
+          add(scanKey(okPrefix, digits.slice(0, i) + d + digits.slice(i + 1)), w);
+        };
+        if (symOk) {
+          (syms[prefix.length + i].choices || []).forEach((c) => {
+            if ((c.confidence || 0) >= 10) swap(String(c.text).trim(), 0.5 * c.confidence / 100);
+          });
+        }
+        (SCAN_DIGIT_LOOKALIKE[digits[i]] || '').split('').forEach((d, j) => swap(d, SCAN_LOOKALIKE_W[j] || 0.05));
+      }
+    }
     return [...out];
   }
 
-  function noteGuesses(text, confidence) {
+  function noteGuesses(text, data) {
     const now = Date.now();
+    if (scan.fix && scan.fix.gone) endFix();
     if (!scan.viewStart) scan.viewStart = now;
     scan.lastShotAt = now;
-    const k = Math.max(0.2, Math.min(1, (confidence || 0) / 100));
-    const list = guessKeys(text).map(([key, w]) => [key, w * k]);
+    const conf = (data && data.confidence) || 0;
+    const k = Math.max(0.2, Math.min(1, conf / 100));
+    const list = guessKeys(text, readSymbols(text, data)).map(([key, w]) => [key, w * k]);
     if (list.length) scan.guesses.push({ at: now, list });
+    const literal = literalKey(text);
+    if (literal && conf >= SCAN_CONFLICT_CONF) scan.seenOther.add(literal);
     scan.guesses = scan.guesses.filter((g) => now - g.at <= SCAN_SUGGEST_WINDOW_MS);
     renderSuggest(now);
   }
 
   function noteNothing() {
-    if (scan.viewStart && Date.now() - scan.lastShotAt > SCAN_GONE_MS) clearSuggest();
+    if (Date.now() - scan.lastShotAt <= SCAN_GONE_MS) return;
+    // A figurinha saiu: o "Não é essa?" continua na tela, mas some quando a
+    // próxima aparecer (pra um toque não desfazer a figurinha errada).
+    if (scan.fix) scan.fix.gone = true;
+    if (scan.viewStart) clearSuggest();
   }
 
   // Recomeça a contagem de "está demorando" (figurinha saiu ou foi contada).
+  // Não mexe na faixa "Não é essa?" de uma marcação recente.
   function clearSuggest() {
     scan.guesses = [];
     scan.viewStart = 0;
+    scan.seenOther = new Set();
+    if (scan.fix) return;
     scan.suggestShown = '';
     const el = document.getElementById('scanSuggest');
     if (el) el.classList.add('hidden');
   }
 
-  function renderSuggest(now) {
-    const el = document.getElementById('scanSuggest');
+  function guessScores() {
     const scores = new Map();
     scan.guesses.forEach((g) => g.list.forEach(([key, w]) => scores.set(key, (scores.get(key) || 0) + w)));
-    const top = [...scores].sort((a, b) => b[1] - a[1]).slice(0, SCAN_SUGGEST_MAX).map(([key]) => key);
-    // Só aparece depois de um tempo sem leitura firme, com pelo menos duas
-    // leituras aproveitáveis, e se a mais provável não é a que acabou de ser
-    // contada (a figurinha contada continua parada na frente).
-    const show = top.length > 0
-      && now - scan.viewStart >= SCAN_SUGGEST_AFTER_MS
-      && scan.guesses.length >= 2
-      && top[0] !== scan.lastCounted;
-    if (!show) {
-      el.classList.add('hidden');
-      scan.suggestShown = '';
-      return;
-    }
-    const sig = top.join('|');
-    el.classList.remove('hidden');
-    if (sig === scan.suggestShown) return; // não redesenha embaixo do dedo
-    scan.suggestShown = sig;
+    return [...scores].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+  }
+
+  function fillSuggest(title, keys) {
+    document.getElementById('scanSuggestTitle').textContent = title;
     const list = document.getElementById('scanSuggestList');
     list.textContent = '';
-    top.forEach((key) => {
+    keys.forEach((key) => {
       const meta = ALL_STICKERS[key];
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2622,12 +2674,77 @@
       btn.setAttribute('aria-label', `${meta.label}, ${span.textContent}`);
       list.appendChild(btn);
     });
+    document.getElementById('scanSuggest').classList.remove('hidden');
+  }
+
+  function renderSuggest(now) {
+    if (scan.fix) return; // a faixa "Não é essa?" fica parada até sumir
+    const el = document.getElementById('scanSuggest');
+    const top = guessScores().slice(0, SCAN_SUGGEST_MAX);
+    // Só aparece depois de um tempo sem leitura firme, com pelo menos duas
+    // leituras aproveitáveis, e se a mais provável não é a que acabou de ser
+    // contada (a figurinha contada continua parada na frente).
+    const show = top.length > 0
+      && now - scan.viewStart >= SCAN_SUGGEST_AFTER_MS
+      && scan.guesses.length >= 2
+      && top[0] !== scan.lastCounted;
+    if (!show) {
+      el.classList.add('hidden');
+      scan.suggestShown = '';
+      return;
+    }
+    const sig = top.join('|');
+    if (sig === scan.suggestShown) return; // não redesenha embaixo do dedo
+    scan.suggestShown = sig;
+    fillSuggest('Não consegui ter certeza. É qual?', top);
+  }
+
+  // Depois de marcar sozinho, oferece os parecidos por alguns segundos: se o
+  // leitor errou (357 virou 359), um toque troca uma pela outra.
+  function offerFix(key, scores) {
+    const alts = [];
+    const push = (k) => { if (k && k !== key && !alts.includes(k)) alts.push(k); };
+    scores.forEach(push);
+    guessKeys(ALL_STICKERS[key].label, []).forEach(([k]) => push(k));
+    clearTimeout(scan.fixTimer);
+    if (alts.length === 0) return;
+    scan.fix = { key };
+    scan.suggestShown = '';
+    fillSuggest(`Marquei ${ALL_STICKERS[key].label}. Não é essa? Toque na certa:`, alts.slice(0, SCAN_SUGGEST_MAX));
+    scan.fixTimer = setTimeout(endFix, SCAN_FIX_MS);
+  }
+
+  function endFix() {
+    clearTimeout(scan.fixTimer);
+    scan.fix = null;
+    scan.suggestShown = '';
+    document.getElementById('scanSuggest').classList.add('hidden');
+  }
+
+  // Desfaz a marcação errada (última do histórico com essa chave).
+  function undoWrongHit(key) {
+    const log = getScanLog();
+    const i = log.findIndex((e) => !e.undone && e.at >= scan.sessionStart);
+    const e = log[i];
+    if (!e || e.key !== key) return;
+    if (e.mode === 'colecao') {
+      removeOne(e.key);
+      afterChange([e.key]);
+    } else if (e.result === 'preciso') {
+      scan.need = scan.need.filter((k) => k !== e.key);
+    }
+    e.undone = true;
+    saveScanLog();
   }
 
   function pickSuggestion(e) {
     const btn = e.target.closest('.scan-suggest-btn');
     if (!btn || !ALL_STICKERS[btn.dataset.key]) return;
     const key = btn.dataset.key;
+    if (scan.fix) {
+      undoWrongHit(scan.fix.key);
+      endFix();
+    }
     scan.candidate = null;
     scan.candidateHits = 0;
     scan.lastCounted = key;
@@ -2683,14 +2800,21 @@
       setScanStatus(`Lendo ${ALL_STICKERS[key].label}…`);
       return;
     }
+    if (hasConflict(key)) {
+      setScanStatus('Não tenho certeza do número. Toque no certo aqui embaixo.');
+      return;
+    }
     scan.candidate = null;
     scan.candidateHits = 0;
     scan.lastCounted = key;
     scan.lastSeenAt = now;
+    const scores = guessScores(); // registerScanHit limpa as leituras
     registerScanHit(key);
+    offerFix(key, scores);
   }
 
   function registerScanHit(key) {
+    endFix();
     clearSuggest();
     const have = getCount(key);
     let result;
