@@ -931,9 +931,45 @@ main#groups {
 .team-card.collapsed.all-done .team-done { display: block; }
 .team-card.all-done .sticker-grid { display: none; }
 .team-card.complete .team-code { color: var(--accent); }
+
+/* Time completo: borda e fundo verdes, selo, e fechado até tocar na seta. */
+.team-card.complete {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), var(--shadow);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--panel)), var(--panel) 60%);
+}
+.team-complete-badge {
+  display: none;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  white-space: nowrap;
+}
+.team-card.complete .team-complete-badge { display: inline-block; }
+/* O filtro "só as que faltam" do time não faz sentido num time completo. */
+.team-card.complete .collapse-btn { display: none; }
+.team-card.folded .sticker-grid, .team-card.folded .team-done { display: none; }
+.team-card.folded .team-header { margin-bottom: 6px; }
+.fold-btn {
+  flex-shrink: 0;
+  background: none;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 3px 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.fold-btn[hidden] { display: none; }
+.fold-btn:hover { background: var(--accent-dim); }
+.fold-btn .icon { margin: 0; transition: transform 0.2s ease; transform: rotate(180deg); }
+.team-card.folded .fold-btn .icon { transform: none; }
 .team-card .team-code { font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) {
-  .collapse-btn { min-width: 40px; min-height: 40px; }
+  .collapse-btn, .fold-btn { min-width: 40px; min-height: 40px; }
   .btn-icon.search-toggle { min-width: 40px; min-height: 40px; }
 }
 
@@ -944,7 +980,7 @@ main#groups {
 
 /* Acessibilidade: foco visível pra teclado, e "tenho" com marca além da cor. */
 .sticker:focus-visible, .group-title:focus-visible, .btn:focus-visible, .btn-icon:focus-visible,
-.copy-btn:focus-visible, .collapse-btn:focus-visible, .section-chip:focus-visible, .title-link:focus-visible {
+.copy-btn:focus-visible, .collapse-btn:focus-visible, .fold-btn:focus-visible, .section-chip:focus-visible, .title-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

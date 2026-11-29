@@ -701,6 +701,30 @@
     showToast('Mostrando todas as figurinhas.');
   }
 
+  // Time completo aparece fechado (só cabeçalho + barra) e abre pelo botão de
+  // seta dele. Abertos ficam só na memória: recarregou, fecham de novo.
+  const expandedCompleteTeams = new Set();
+
+  function syncTeamFold(card, f) {
+    const complete = card.classList.contains('complete');
+    // Com busca/filtro ligado o time abre sozinho, senão esconderia as
+    // repetidas/separadas dele ou a figurinha buscada.
+    const folded = complete && !expandedCompleteTeams.has(card._team.code) && !(f || filterState()).active;
+    card.classList.toggle('folded', folded);
+    const btn = card.querySelector('.fold-btn');
+    btn.hidden = !complete;
+    btn.setAttribute('aria-expanded', String(!folded));
+    btn.setAttribute('aria-label', (folded ? 'Mostrar figurinhas de ' : 'Fechar ') + card._team.name);
+    btn.title = folded ? 'Mostrar figurinhas' : 'Fechar';
+  }
+
+  function toggleTeamFold(card) {
+    const code = card._team.code;
+    if (card.classList.contains('folded')) expandedCompleteTeams.add(code);
+    else expandedCompleteTeams.delete(code);
+    syncTeamFold(card);
+  }
+
   function updateTeamBar(card) {
     const team = card._team;
     const meta = teamMeta(team);
@@ -709,7 +733,12 @@
     card.querySelector('.progress-fill-sep').style.width = (100 * progress.separated / meta.stickerCount) + '%';
     const count = card.querySelector('.team-code');
     count.textContent = `${progress.owned}/${meta.stickerCount}`;
-    card.classList.toggle('complete', progress.owned === meta.stickerCount);
+    const complete = progress.owned === meta.stickerCount;
+    // Completou agora, marcando na tela: não fecha debaixo do dedo.
+    if (complete && card.isConnected && !card.classList.contains('complete')) expandedCompleteTeams.add(team.code);
+    if (!complete) expandedCompleteTeams.delete(team.code);
+    card.classList.toggle('complete', complete);
+    syncTeamFold(card);
   }
 
   function teamCard(team) {
@@ -733,6 +762,10 @@
     code.className = 'team-code';
     code.title = team.code;
 
+    const doneBadge = document.createElement('span');
+    doneBadge.className = 'team-complete-badge';
+    doneBadge.textContent = 'Completo ✓';
+
     const copyBtn = document.createElement('button');
     copyBtn.className = 'copy-btn';
     copyBtn.appendChild(icon('copy'));
@@ -745,7 +778,12 @@
     collapseBtn.appendChild(icon('filter'));
     collapseBtn.addEventListener('click', () => toggleTeamCollapsed(card));
 
-    header.append(badge, name, code, copyBtn, collapseBtn);
+    const foldBtn = document.createElement('button');
+    foldBtn.className = 'fold-btn';
+    foldBtn.appendChild(icon('chevronDown'));
+    foldBtn.addEventListener('click', () => toggleTeamFold(card));
+
+    header.append(badge, name, doneBadge, code, copyBtn, collapseBtn, foldBtn);
     card.appendChild(header);
 
     const bar = document.createElement('div');
@@ -964,7 +1002,8 @@
   function applyFilterToCard(card, f) {
     const teamHit = !f.q || card.dataset.search.includes(f.q);
     // Buscando por texto, o filtro do time sai da frente pra achar o resultado.
-    const onlyMissing = card.classList.contains('collapsed') && !f.q;
+    // Em time completo esse botão some, então a preferência antiga não vale.
+    const onlyMissing = card.classList.contains('collapsed') && !card.classList.contains('complete') && !f.q;
     let labelHit = false;
     let anyCell = false;
     card.querySelectorAll('.sticker').forEach((cell) => {
@@ -979,6 +1018,7 @@
     card.classList.toggle('all-done', !anyCell);
     const hiddenComplete = f.hideComplete && card.classList.contains('complete');
     card.classList.toggle('hidden-by-filter', !(teamHit || labelHit) || (!anyCell && f.active) || hiddenComplete);
+    syncTeamFold(card, f);
   }
 
   // Filtrando, as seções recolhidas abrem sozinhas (senão o resultado ficaria
