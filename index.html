@@ -124,10 +124,10 @@
       <button id="expandTeamsBtn" class="btn" data-icon="chevronsUpDown"> Mostrar todas as figurinhas</button>
       <button id="separationModeBtn" class="btn" data-icon="package"> Modo separando</button>
       <button id="myListsBtn" class="btn" data-icon="folder"> Minhas listas</button>
-      <button id="exportJsonBtn" class="btn" data-icon="download"> Exportar dados (JSON)</button>
-      <button id="importJsonBtn" class="btn" data-icon="upload"> Importar dados (JSON)</button>
+      <button id="exportJsonBtn" class="btn" data-icon="download"> Exportar dados</button>
+      <button id="importJsonBtn" class="btn" data-icon="upload"> Importar dados</button>
       <button id="themeToggleBtn" class="btn"></button>
-      <input type="file" id="importJsonFile" accept="application/json,.json,text/plain,.txt" hidden>
+      <input type="file" id="importJsonFile" accept="application/json,.json,text/plain,.txt,application/zip,application/x-zip-compressed,.zip" hidden>
     </div>
     <div class="legend">
       <span class="legend-item"><span class="dot dot-0"></span> Não tenho</span>
@@ -185,6 +185,22 @@
         <button id="applyDupeBtn" class="btn btn-dupe">Marcar tudo como Tenho</button>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- Escolher o formato do backup -->
+<div id="exportOverlay" class="overlay hidden">
+  <div class="modal modal-sm">
+    <div class="modal-header">
+      <h2>Exportar dados em…</h2>
+      <button id="closeExportBtn" class="btn-icon" aria-label="Fechar" data-icon="x"></button>
+    </div>
+    <div class="export-formats">
+      <button class="btn export-format" data-export-format="txt"><strong>TXT</strong><span>Vai direto pelo compartilhar do celular (WhatsApp, Drive…)</span></button>
+      <button class="btn export-format" data-export-format="json"><strong>JSON</strong><span>Formato padrão de backup</span></button>
+      <button class="btn export-format" data-export-format="zip"><strong>ZIP</strong><span>Arquivo compactado com o .json dentro</span></button>
+    </div>
+    <p class="hint">O "Importar dados" lê os três formatos, sem precisar descompactar.</p>
   </div>
 </div>
 

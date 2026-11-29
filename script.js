@@ -1753,7 +1753,121 @@
 
   // ---------- Exportar / importar dados (backup e transporte entre navegadores) ----------
 
-  function exportData() {
+  function openExport() {
+    rememberFocus();
+    document.getElementById('exportOverlay').classList.remove('hidden');
+    syncHistory();
+    document.querySelector('#exportOverlay [data-export-format]').focus();
+  }
+
+  function closeExport() {
+    document.getElementById('exportOverlay').classList.add('hidden');
+    syncHistory();
+  }
+
+  // ---- ZIP mínimo (sem compressão) ----
+  // O backup tem poucos KB, então "store" basta. E precisa ser síncrono: o
+  // share() do celular só funciona colado no toque do usuário, e esperar um
+  // CompressionStream fazia o Safari recusar o compartilhamento.
+  let crcTable = null;
+  function crc32(bytes) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[n] = c >>> 0;
+      }
+    }
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function buildZip(fileName, text) {
+    const enc = new TextEncoder();
+    const name = enc.encode(fileName);
+    const data = enc.encode(text);
+    const crc = crc32(data);
+    const d = new Date();
+    const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);       // versão necessária
+    local.setUint16(6, 0x0800, true);   // nome em UTF-8
+    local.setUint16(8, 0, true);        // store
+    local.setUint16(10, dosTime, true);
+    local.setUint16(12, dosDate, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, name.length, true);
+    local.setUint16(28, 0, true);
+
+    const central = new DataView(new ArrayBuffer(46));
+    central.setUint32(0, 0x02014b50, true);
+    central.setUint16(4, 20, true);
+    central.setUint16(6, 20, true);
+    central.setUint16(8, 0x0800, true);
+    central.setUint16(10, 0, true);
+    central.setUint16(12, dosTime, true);
+    central.setUint16(14, dosDate, true);
+    central.setUint32(16, crc, true);
+    central.setUint32(20, data.length, true);
+    central.setUint32(24, data.length, true);
+    central.setUint16(28, name.length, true);
+    central.setUint32(42, 0, true);     // offset do header local
+
+    const cdOffset = 30 + name.length + data.length;
+    const cdSize = 46 + name.length;
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, 1, true);
+    end.setUint16(10, 1, true);
+    end.setUint32(12, cdSize, true);
+    end.setUint32(16, cdOffset, true);
+
+    return new Blob([local, name, data, central, name, end], { type: 'application/zip' });
+  }
+
+  // Lê o primeiro .json/.txt de dentro do zip (store ou deflate — zips feitos
+  // pelo celular/computador costumam vir com deflate).
+  async function readZipText(buffer) {
+    const view = new DataView(buffer);
+    let eocd = -1;
+    for (let i = buffer.byteLength - 22; i >= Math.max(0, buffer.byteLength - 22 - 65535); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('zip sem diretório central');
+    const count = view.getUint16(eocd + 10, true);
+    let p = view.getUint32(eocd + 16, true);
+    const dec = new TextDecoder();
+    for (let n = 0; n < count; n++) {
+      if (view.getUint32(p, true) !== 0x02014b50) break;
+      const method = view.getUint16(p + 10, true);
+      const compSize = view.getUint32(p + 20, true);
+      const nameLen = view.getUint16(p + 28, true);
+      const extraLen = view.getUint16(p + 30, true);
+      const commentLen = view.getUint16(p + 32, true);
+      const localOffset = view.getUint32(p + 42, true);
+      const name = dec.decode(new Uint8Array(buffer, p + 46, nameLen));
+      p += 46 + nameLen + extraLen + commentLen;
+      if (!/\.(json|txt)$/i.test(name) || /(^|\/)(__MACOSX|\.)/.test(name)) continue;
+      const start = localOffset + 30 + view.getUint16(localOffset + 26, true) + view.getUint16(localOffset + 28, true);
+      const raw = new Uint8Array(buffer, start, compSize);
+      if (method === 0) return dec.decode(raw);
+      if (method === 8 && window.DecompressionStream) {
+        const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        return await new Response(stream).text();
+      }
+      throw new Error('compressão do zip não suportada: ' + method);
+    }
+    throw new Error('nenhum .json/.txt dentro do zip');
+  }
+
+  function exportData(format) {
     const payload = {
       app: 'figurinhas-brasileirao-2026',
       version: DATA_VERSION,
@@ -1763,45 +1877,50 @@
     const json = JSON.stringify(payload, null, 2);
     const baseName = `figurinhas-brasileirao-2026-${new Date().toISOString().slice(0, 10)}`;
 
+    let file;
+    if (format === 'zip') {
+      file = new File([buildZip(baseName + '.json', json)], baseName + '.zip', { type: 'application/zip' });
+    } else if (format === 'txt') {
+      file = new File([json], baseName + '.txt', { type: 'text/plain' });
+    } else {
+      file = new File([json], baseName + '.json', { type: 'application/json' });
+    }
+
     // Download normal. O revoke fica pra depois: no celular o download começa
     // de forma assíncrona e revogar logo após o click() cancelava tudo em
     // silêncio ("não acontece nada").
-    function download() {
+    function download(note) {
       try {
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(file);
         const a = document.createElement('a');
         a.href = url;
-        a.download = baseName + '.json';
+        a.download = file.name;
         a.rel = 'noopener';
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-        showToast('Dados exportados!');
+        showToast(note || 'Dados exportados!');
       } catch (e) {
         console.warn('Download do backup falhou, copiando o texto.', e);
         copyText(json, 'Backup copiado — cole num lugar seguro (ex: WhatsApp pra você mesmo).');
       }
     }
 
-    // No celular, a folha de compartilhar deixa mandar o backup pro WhatsApp,
-    // Drive etc. O Chrome do Android não aceita compartilhar .json, então
-    // tenta o mesmo conteúdo como .txt (o "Importar dados" lê os dois).
-    if (window.matchMedia('(pointer: coarse)').matches && window.File && navigator.canShare && navigator.share) {
-      const candidates = [
-        new File([json], baseName + '.json', { type: 'application/json' }),
-        new File([json], baseName + '.txt', { type: 'text/plain' }),
-      ];
-      const file = candidates.find((f) => {
-        try { return navigator.canShare({ files: [f] }); } catch (e) { return false; }
-      });
-      if (file) {
+    // No celular, a folha de compartilhar manda o arquivo direto pro WhatsApp,
+    // Drive etc. Se o navegador não deixa compartilhar esse formato (o Chrome
+    // do Android só aceita .txt dos três), baixa e avisa como mandar.
+    if (window.matchMedia('(pointer: coarse)').matches && navigator.share) {
+      let ok = false;
+      try { ok = !!navigator.canShare && navigator.canShare({ files: [file] }); } catch (e) { ok = false; }
+      if (ok) {
         navigator.share({ files: [file], title: 'Backup Figurinhas Brasileirão 2026' }).catch((e) => {
           if (!e || e.name !== 'AbortError') download();
         });
         return;
       }
+      download(`Arquivo .${format} baixado. No WhatsApp: clipe › Documento. (Pra mandar direto pelo compartilhar, use TXT.)`);
+      return;
     }
     download();
   }
@@ -1861,12 +1980,20 @@
     return parts.length ? 'Importado: ' + parts.join(', ') + '.' : '';
   }
 
+  // Aceita .json, .txt e .zip (reconhece o zip pelos bytes "PK", não pelo
+  // nome: o WhatsApp às vezes renomeia o arquivo ao baixar).
+  async function readImportFile(file) {
+    const buffer = await file.arrayBuffer();
+    const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+    if (head[0] === 0x50 && head[1] === 0x4b) return readZipText(buffer);
+    return new TextDecoder().decode(buffer);
+  }
+
   function importDataFromFile(file) {
-    const reader = new FileReader();
-    reader.onload = () => {
+    readImportFile(file).then((text) => {
       let incoming;
       try {
-        const parsed = JSON.parse(reader.result);
+        const parsed = JSON.parse(text.replace(/^﻿/, ''));
         incoming = sanitizeState(parsed && parsed.state ? parsed.state : parsed);
       } catch (e) {
         console.warn('Falha ao ler arquivo de importação.', e);
@@ -1883,8 +2010,10 @@
       renderAll();
       renderSeparationBanner();
       showUndoToast(message, snap);
-    };
-    reader.readAsText(file);
+    }).catch((e) => {
+      console.warn('Falha ao abrir arquivo de importação.', e);
+      showToast('Não consegui abrir esse arquivo. Use o .json, .txt ou .zip exportado pelo app.');
+    });
   }
 
   // ---------- Lista compacta de faltantes ----------
@@ -3238,13 +3367,14 @@
   }
 
   function anyLayerOpen() {
-    return ['listPickerOverlay', 'drawerOverlay', 'importOverlay', 'myListsOverlay', 'scanOverlay', 'missingOverlay'].some(isOpen);
+    return ['listPickerOverlay', 'drawerOverlay', 'exportOverlay', 'importOverlay', 'myListsOverlay', 'scanOverlay', 'missingOverlay'].some(isOpen);
   }
 
   // Fecha só a camada de cima (o seletor de lista pode estar sobre as outras).
   function closeTopLayer() {
     if (isOpen('listPickerOverlay')) closeListPicker();
     else if (isOpen('drawerOverlay')) closeDrawer();
+    else if (isOpen('exportOverlay')) closeExport();
     else if (isOpen('importOverlay')) closeImport();
     else if (isOpen('myListsOverlay')) closeMyLists();
     else if (isOpen('scanOverlay')) closeScanner();
@@ -3294,6 +3424,7 @@
   function topLayerEl() {
     if (isOpen('listPickerOverlay')) return document.querySelector('#listPickerOverlay .modal');
     if (isOpen('drawerOverlay')) return document.querySelector('#drawerOverlay .drawer');
+    if (isOpen('exportOverlay')) return document.querySelector('#exportOverlay .modal');
     if (isOpen('importOverlay')) return document.querySelector('#importOverlay .modal');
     if (isOpen('myListsOverlay')) return document.querySelector('#myListsOverlay .modal');
     if (isOpen('scanOverlay')) return document.querySelector('#scanOverlay .scan-panel');
@@ -3506,7 +3637,17 @@
       btn.addEventListener('click', () => setScanMode(btn.dataset.scanMode));
     });
 
-    document.getElementById('exportJsonBtn').addEventListener('click', exportData);
+    document.getElementById('exportJsonBtn').addEventListener('click', openExport);
+    document.getElementById('closeExportBtn').addEventListener('click', closeExport);
+    document.getElementById('exportOverlay').addEventListener('click', (ev) => {
+      if (ev.target.id === 'exportOverlay') closeExport();
+    });
+    document.querySelectorAll('#exportOverlay [data-export-format]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeExport();
+        exportData(btn.dataset.exportFormat);
+      });
+    });
     document.getElementById('importJsonBtn').addEventListener('click', () => document.getElementById('importJsonFile').click());
     document.getElementById('importJsonFile').addEventListener('change', (ev) => {
       const file = ev.target.files[0];

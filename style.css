@@ -706,6 +706,11 @@ main#groups {
 
 .btn-tiny { padding: 5px 8px; font-size: 0.72rem; white-space: nowrap; }
 
+/* formato do export */
+.export-formats { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.export-format { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+.export-format span { font-size: 0.78rem; color: var(--text-dim); font-weight: 400; }
+
 /* list picker */
 .list-picker-existing {
   display: flex;
