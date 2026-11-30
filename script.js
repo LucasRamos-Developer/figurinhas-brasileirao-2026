@@ -696,32 +696,53 @@
     collapsedTeams.clear();
     saveCollapsedTeams();
     document.querySelectorAll('.team-card.collapsed').forEach((card) => setTeamCollapsedUi(card, false));
+    Object.keys(teamFoldPrefs).forEach((c) => delete teamFoldPrefs[c]);
+    document.querySelectorAll('.team-card').forEach((card) => { teamFoldPrefs[card._team.code] = false; });
+    saveTeamFoldPrefs();
     setHideComplete(false);
     setViewMode('all');
     showToast('Mostrando todas as figurinhas.');
   }
 
-  // Time completo aparece fechado (só cabeçalho + barra) e abre pelo botão de
-  // seta dele. Abertos ficam só na memória: recarregou, fecham de novo.
-  const expandedCompleteTeams = new Set();
+  // Seta de recolher em todo time ("já conferi esse"): fechado fica só o
+  // cabeçalho + barra. Sem escolha salva, time completo começa fechado e o
+  // resto aberto; o que o usuário abre/fecha fica salvo no aparelho.
+  const TEAM_FOLD_KEY = 'figurinhas-brasileirao-2026-teams-folded';
+  const teamFoldPrefs = {};
+  try {
+    const saved = JSON.parse(localStorage.getItem(TEAM_FOLD_KEY) || '{}');
+    if (saved && typeof saved === 'object') {
+      Object.keys(saved).forEach((c) => { if (typeof saved[c] === 'boolean') teamFoldPrefs[c] = saved[c]; });
+    }
+  } catch (e) { /* segue sem preferências salvas */ }
+  // Completou agora, marcando na tela: fica aberto até recarregar, pra não
+  // fechar debaixo do dedo.
+  const justCompletedTeams = new Set();
+
+  function saveTeamFoldPrefs() {
+    try { localStorage.setItem(TEAM_FOLD_KEY, JSON.stringify(teamFoldPrefs)); } catch (e) { /* segue sem salvar */ }
+  }
+
+  function teamWantsFold(card) {
+    const code = card._team.code;
+    if (code in teamFoldPrefs) return teamFoldPrefs[code];
+    return card.classList.contains('complete') && !justCompletedTeams.has(code);
+  }
 
   function syncTeamFold(card, f) {
-    const complete = card.classList.contains('complete');
     // Com busca/filtro ligado o time abre sozinho, senão esconderia as
     // repetidas/separadas dele ou a figurinha buscada.
-    const folded = complete && !expandedCompleteTeams.has(card._team.code) && !(f || filterState()).active;
+    const folded = teamWantsFold(card) && !(f || filterState()).active;
     card.classList.toggle('folded', folded);
     const btn = card.querySelector('.fold-btn');
-    btn.hidden = !complete;
     btn.setAttribute('aria-expanded', String(!folded));
-    btn.setAttribute('aria-label', (folded ? 'Mostrar figurinhas de ' : 'Fechar ') + card._team.name);
-    btn.title = folded ? 'Mostrar figurinhas' : 'Fechar';
+    btn.setAttribute('aria-label', (folded ? 'Abrir ' : 'Recolher ') + card._team.name);
+    btn.title = folded ? 'Abrir' : 'Recolher';
   }
 
   function toggleTeamFold(card) {
-    const code = card._team.code;
-    if (card.classList.contains('folded')) expandedCompleteTeams.add(code);
-    else expandedCompleteTeams.delete(code);
+    teamFoldPrefs[card._team.code] = !card.classList.contains('folded');
+    saveTeamFoldPrefs();
     syncTeamFold(card);
   }
 
@@ -735,8 +756,8 @@
     count.textContent = `${progress.owned}/${meta.stickerCount}`;
     const complete = progress.owned === meta.stickerCount;
     // Completou agora, marcando na tela: não fecha debaixo do dedo.
-    if (complete && card.isConnected && !card.classList.contains('complete')) expandedCompleteTeams.add(team.code);
-    if (!complete) expandedCompleteTeams.delete(team.code);
+    if (complete && card.isConnected && !card.classList.contains('complete')) justCompletedTeams.add(team.code);
+    if (!complete) justCompletedTeams.delete(team.code);
     card.classList.toggle('complete', complete);
     syncTeamFold(card);
   }
@@ -764,7 +785,11 @@
 
     const doneBadge = document.createElement('span');
     doneBadge.className = 'team-complete-badge';
-    doneBadge.textContent = 'Completo ✓';
+    doneBadge.title = 'Time completo';
+    const doneText = document.createElement('span');
+    doneText.className = 'badge-text';
+    doneText.textContent = 'Completo ';
+    doneBadge.append(doneText, '✓');
 
     const copyBtn = document.createElement('button');
     copyBtn.className = 'copy-btn';
@@ -783,7 +808,13 @@
     foldBtn.appendChild(icon('chevronDown'));
     foldBtn.addEventListener('click', () => toggleTeamFold(card));
 
-    header.append(badge, name, doneBadge, code, copyBtn, collapseBtn, foldBtn);
+    // Tocar no escudo/nome também abre/recolhe (alvo grande no celular).
+    header.addEventListener('click', (ev) => {
+      if (ev.target.closest('button')) return;
+      toggleTeamFold(card);
+    });
+
+    header.append(foldBtn, badge, name, doneBadge, code, copyBtn, collapseBtn);
     card.appendChild(header);
 
     const bar = document.createElement('div');

@@ -442,7 +442,8 @@ main#groups {
   box-shadow: var(--shadow);
   transition: border-color 0.12s ease, transform 0.12s ease;
 }
-.team-card:hover { border-color: var(--accent); }
+/* Só com mouse: no toque o hover gruda e parecia a borda de time completo. */
+@media (hover: hover) { .team-card:not(.complete):hover { border-color: var(--text-dim); } }
 .team-card.hidden-by-filter { display: none; }
 
 .team-header {
@@ -471,7 +472,7 @@ main#groups {
   stroke: rgba(0,0,0,0.45);
   stroke-width: 1.4px;
 }
-.team-name { font-weight: 700; font-size: 1.05rem; flex: 1; min-width: 100px; }
+.team-name { font-weight: 700; font-size: 1.05rem; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-code { color: var(--text-dim); font-size: 0.8rem; font-weight: 600; letter-spacing: 0.03em; margin-left: auto; }
 
 .progress-bar {
@@ -953,23 +954,41 @@ main#groups {
 .team-card.complete .collapse-btn { display: none; }
 .team-card.folded .sticker-grid, .team-card.folded .team-done { display: none; }
 .team-card.folded .team-header { margin-bottom: 6px; }
+.team-card.folded .progress-bar { margin-bottom: 0; }
+.team-header { cursor: pointer; flex-wrap: nowrap; -webkit-tap-highlight-color: transparent; }
+.team-header > * { flex-shrink: 0; }
+.team-header > .team-name { flex-shrink: 1; }
 .fold-btn {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   background: none;
-  border: 1px solid var(--accent);
-  color: var(--accent);
-  border-radius: 6px;
-  padding: 3px 6px;
+  border: none;
+  border-radius: 8px;
+  color: var(--text-dim);
+  padding: 0;
   cursor: pointer;
   touch-action: manipulation;
 }
-.fold-btn[hidden] { display: none; }
-.fold-btn:hover { background: var(--accent-dim); }
-.fold-btn .icon { margin: 0; transition: transform 0.2s ease; transform: rotate(180deg); }
-.team-card.folded .fold-btn .icon { transform: none; }
+.fold-btn .icon { width: 20px; height: 20px; }
+@media (hover: hover) { .fold-btn:hover { background: var(--panel-2); color: var(--text); } }
+.team-card.complete .fold-btn { color: var(--accent); }
+.fold-btn .icon { margin: 0; transition: transform 0.2s ease; }
+.team-card.folded .fold-btn .icon { transform: rotate(-90deg); }
+/* Recolhido e incompleto: discreto, pra diferenciar do que falta conferir. */
+.team-card.folded:not(.complete) { opacity: 0.85; }
+@media (max-width: 480px) {
+  .team-complete-badge .badge-text { display: none; }
+  .team-complete-badge { padding: 2px 7px; }
+}
 .team-card .team-code { font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) {
-  .collapse-btn, .fold-btn { min-width: 40px; min-height: 40px; }
+  .collapse-btn { min-width: 40px; min-height: 40px; }
+  /* Seta pequena no visual, mas 44px de área de toque. */
+  .fold-btn { width: 44px; height: 44px; margin: -8px -6px -8px -10px; }
   .btn-icon.search-toggle { min-width: 40px; min-height: 40px; }
 }
 

@@ -14,6 +14,7 @@ Funciona no celular (mobile first) e no computador, **offline** e **sem cadastro
 - **Busca** por time, código ou número (ex.: `233`, `E5`) e filtros **Faltam / Repetidas / Separadas**.
 - **Só as que faltam** e **Esconder completos** sempre à mão na barra das séries; o funil de cada time mostra só as que faltam dele.
 - **Lista de faltantes** compacta (por série e time) para copiar, compartilhar ou imprimir.
+- **Recolher time** com a seta (ou tocando no nome) pra marcar que já conferiu; fica salvo no aparelho. Time **completo** ganha borda verde e selo ✓ e já aparece recolhido.
 - **Escudos** dos 40 clubes das Séries A e B.
 - **Séries recolhíveis** com progresso de cada uma (`tenho/total · faltam N`).
 - **Compartilhar minha lista** pelo WhatsApp (repetidas + faltantes) e **colar** a lista de outra pessoa para ver o que você tem para oferecer e o que ela tem para você.
