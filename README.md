@@ -17,7 +17,7 @@ Funciona no celular (mobile first) e no computador, **offline** e **sem cadastro
 - **Recolher time** com a seta (ou tocando no nome) pra marcar que já conferiu; fica salvo no aparelho. Time **completo** ganha borda verde e selo ✓ e já aparece recolhido.
 - **Escudos** dos 40 clubes das Séries A e B.
 - **Séries recolhíveis** com progresso de cada uma (`tenho/total · faltam N`).
-- **Compartilhar minha lista** pelo WhatsApp (repetidas + faltantes) e **colar** a lista de outra pessoa para ver o que você tem para oferecer e o que ela tem para você.
+- **Compartilhar minha lista** pelo WhatsApp (repetidas + faltantes) e **colar** a lista de outra pessoa escolhendo **O que ele quer** (mostra o que você tem para dar) ou **O que eu quero** (mostra o que falta pra você nas repetidas dele), com botão para copiar o resultado.
 - **Atualizar a coleção** colando de volta uma lista gerada pelo próprio app.
 - **Modo separando** e **listas por amigo:** separe as repetidas de cada troca e marque como entregues.
 - **Desfazer** em ações grandes (entregar, importar, atualizar).

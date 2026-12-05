@@ -1472,10 +1472,13 @@
     return { other: uniq(groups.other), dupes: uniq(groups.dupes), missing: uniq(groups.missing) };
   }
 
-  // O que a pessoa procura (lista solta + FALTAM) e o que ela tem de repetida.
+  // O que a pessoa procura (FALTAM + lista solta no modo "o que ele quer") e
+  // o que ela tem de repetida (REPETIDAS + lista solta no modo "o que eu
+  // quero"). `importMode` diz como ler a parte sem cabeçalho.
   let currentTokens = [];
   let theirDupes = [];
   let parsedShare = null;
+  let importMode = 'wants';
 
   function openImport() {
     rememberFocus();
@@ -1513,37 +1516,79 @@
     });
   }
 
-  function copyMatches() {
+  // Ordem do álbum (pra o texto copiado sair agrupado por time, na ordem das
+  // páginas, e não na ordem em que a pessoa escreveu).
+  const ALBUM_ORDER = {};
+  Object.keys(ALL_STICKERS).forEach((key, i) => { ALBUM_ORDER[key] = i; });
+
+  // "Flamengo: 4, 6, 8" — uma linha por time.
+  function tokensByTeamText(tokens) {
+    const lines = [];
+    let team = null;
+    let labels = [];
+    tokens.slice().sort((a, b) => ALBUM_ORDER[a.key] - ALBUM_ORDER[b.key]).forEach((t) => {
+      if (t.teamName !== team) {
+        if (labels.length) lines.push(`${team}: ${labels.join(', ')}`);
+        team = t.teamName;
+        labels = [];
+      }
+      labels.push(t.label);
+    });
+    if (labels.length) lines.push(`${team}: ${labels.join(', ')}`);
+    return lines.join('\n');
+  }
+
+  function matchesSectionText() {
     const matches = currentMatches();
-    if (matches.length === 0) return;
-    copyText(matches.map((t) => t.label).join(', '), 'Lista do que você tem copiada!');
+    return `Tenho pra te dar (${matches.length}):\n` + (matches.length ? tokensByTeamText(matches) : 'nenhuma');
+  }
+
+  function needsSectionText() {
+    const needs = currentNeeds();
+    return `Quero de você (${needs.length}):\n` + (needs.length ? tokensByTeamText(needs) : 'nenhuma');
+  }
+
+  function copyMatches() {
+    copyText(matchesSectionText(), 'Copiado: o que você tem pra dar!');
+  }
+
+  function copyNeeds() {
+    copyText(needsSectionText(), 'Copiado: o que você quer dele!');
+  }
+
+  // Junta as análises que estão na tela (uma ou as duas).
+  function copyImportResult() {
+    const parts = [];
+    if (currentTokens.length > 0) parts.push(matchesSectionText());
+    if (theirDupes.length > 0) parts.push(needsSectionText());
+    if (parts.length === 0) {
+      showToast('Nenhuma figurinha reconhecida pra copiar.');
+      return;
+    }
+    copyText('Troca Brasileirão 2026\n\n' + parts.join('\n\n'), 'Resultado copiado!');
   }
 
   function renderImportMatches() {
+    const block = document.getElementById('importMatchesBlock');
     const wrap = document.getElementById('importMatches');
     const matchSummary = document.getElementById('importMatchSummary');
     const separateAllBtn = document.getElementById('separateAllBtn');
-    const copyMatchesBtn = document.getElementById('copyMatchesBtn');
     wrap.innerHTML = '';
+    block.classList.toggle('hidden', currentTokens.length === 0);
+    if (currentTokens.length === 0) return;
 
     const matches = currentMatches();
 
     if (matches.length === 0) {
-      matchSummary.textContent = currentTokens.length > 0
-        ? 'Você não tem nenhuma dessas como repetida no momento.'
-        : '';
-      matchSummary.classList.toggle('hidden', currentTokens.length === 0);
+      matchSummary.textContent = 'Você não tem nenhuma dessas como repetida no momento.';
       matchSummary.classList.remove('has-matches');
       separateAllBtn.classList.add('hidden');
-      copyMatchesBtn.classList.add('hidden');
       return;
     }
 
     matchSummary.textContent = `Você tem ${matches.length} dessas repetida(s) — dá pra oferecer em troca!`;
-    matchSummary.classList.remove('hidden');
     matchSummary.classList.add('has-matches');
     separateAllBtn.classList.remove('hidden');
-    copyMatchesBtn.classList.remove('hidden');
 
     matches.forEach((t) => {
       const count = getCount(t.key);
@@ -1583,11 +1628,18 @@
 
   const PREVIEW_LIMIT = 300;
 
-  function analyzeImport() {
+  function analyzeImport(mode) {
+    importMode = mode;
+    document.querySelectorAll('#importOverlay [data-import-mode]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.importMode === mode));
+    });
     parsedShare = parseShare(document.getElementById('importText').value);
-    const seen = new Set();
-    currentTokens = [...parsedShare.other, ...parsedShare.missing].filter((t) => !seen.has(t.key) && seen.add(t.key));
-    theirDupes = parsedShare.dupes;
+    const uniq = (list) => {
+      const seen = new Set();
+      return list.filter((t) => !seen.has(t.key) && seen.add(t.key));
+    };
+    currentTokens = uniq([...(mode === 'wants' ? parsedShare.other : []), ...parsedShare.missing]);
+    theirDupes = uniq([...parsedShare.dupes, ...(mode === 'gives' ? parsedShare.other : [])]);
 
     const preview = document.getElementById('importPreview');
     preview.innerHTML = '';
@@ -1624,7 +1676,7 @@
     // seções = a pessoa diz o que FALTA e o que sobra, então marcar tudo como
     // "tenho" não faz sentido; se for a minha própria lista, dá pra restaurar.
     const hasSections = parsedShare.missing.length > 0 || parsedShare.dupes.length > 0;
-    document.getElementById('applyDupeBtn').classList.toggle('hidden', hasSections);
+    document.getElementById('applyDupeBtn').classList.toggle('hidden', hasSections || mode !== 'wants');
     document.getElementById('restoreBtn').classList.toggle('hidden', parsedShare.missing.length === 0);
 
     renderImportMatches();
@@ -3647,7 +3699,11 @@
     });
     document.getElementById('openImportBtn').addEventListener('click', openImport);
     document.getElementById('closeImportBtn').addEventListener('click', closeImport);
-    document.getElementById('analyzeBtn').addEventListener('click', analyzeImport);
+    document.querySelectorAll('#importOverlay [data-import-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => analyzeImport(btn.dataset.importMode));
+    });
+    document.getElementById('copyNeedsBtn').addEventListener('click', copyNeeds);
+    document.getElementById('copyResultBtn').addEventListener('click', copyImportResult);
     document.getElementById('backBtn').addEventListener('click', () => {
       document.getElementById('importStep2').classList.add('hidden');
       document.getElementById('importStep1').classList.remove('hidden');
